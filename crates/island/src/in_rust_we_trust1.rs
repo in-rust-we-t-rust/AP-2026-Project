@@ -112,6 +112,7 @@ impl Island for InRustWeTrust1 {
 mod tests {
     use super::*;
     use clue::{Axis, Bound};
+    use islandtrait::island::OptionalServiceResponse;
     use islandtrait::types::Params;
 
     const CLUE: Clue = Clue::HalfPlane {
@@ -272,7 +273,6 @@ mod tests {
                 let _ = island.is_moored(ship);
                 let _ = island.remaining_wait(ship);
                 let _ = island.has_more_to_offer(ship);
-                let _ = island.ask_history(ship);
             }
         }
 
@@ -339,8 +339,7 @@ mod tests {
         let mut island = island();
         let ship = ShipId(0);
         island.moor(ship);
-        // FIXME: broken because of updated dependencies
-        // assert!(island.repair_hull(ship).is_none());
-        // assert!(island.ask_history(ship).is_none());
+        assert_eq!(island.repair_hull(ship), OptionalServiceResponse::NotImplemented);
+        assert_eq!(island.ask_history(ship), OptionalServiceResponse::NotImplemented);
     }
 }
