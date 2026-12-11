@@ -1,13 +1,14 @@
-use common::clues::Bound;
-use common::islandtrait::island::{ Island, IslandInit, IslandResponse, MoorResponse, OptionalServiceResponse, RepairHullResponse};
-use common::islandtrait::types::{Clue, Round, ShipId};
+use clue::Bound;
+use islandtrait::island::{
+    Island, IslandInit, IslandResponse, MoorResponse, OptionalServiceResponse, RepairHullResponse,
+};
+use islandtrait::types::{Clue, Round, ShipId};
 use std::collections::{BTreeMap, BTreeSet};
-
 
 /// Second Island of In Rust We T(rust) :D
 
 const BERTHS: usize = 3;
-const LEVELS:u32 = 4;
+const LEVELS: u32 = 4;
 
 /// Rounds a Ship must stay moored on each visit (index = visits already paid).
 /// Total: 28 rounds of waiting.
@@ -25,15 +26,14 @@ pub struct InRustWeTrust2 {
 }
 
 impl InRustWeTrust2 {
-
-    fn base_wait(visits_done:u32)->u32{
+    fn base_wait(visits_done: u32) -> u32 {
         let idx = usize::try_from(visits_done).unwrap_or(usize::MAX);
         WAITS.get(idx).or_else(|| WAITS.last()).copied().unwrap_or(0)
     }
 
     /// the base wait for its level
     fn wait_for(&self, ship: ShipId) -> u32 {
-    Self::base_wait(self.level_reached(ship))
+        Self::base_wait(self.level_reached(ship))
     }
 
     fn level_reached(&self, ship: ShipId) -> u32 {
@@ -67,10 +67,9 @@ impl InRustWeTrust2 {
             },
             // `Nearer` can only be weakened by moving `b`, which needs the map
             // to stay inside it; here it is given at full strength (still true)
-          _ => self.clue,
+            _ => self.clue,
         }
     }
-
 }
 
 impl Island for InRustWeTrust2 {
@@ -163,8 +162,8 @@ impl Island for InRustWeTrust2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::clues::{Axis, Bound};
-    use common::islandtrait::types::Params;
+    use clue::{Axis, Bound};
+    use islandtrait::types::Params;
 
     const CLUE: Clue = Clue::HalfPlane {
         axis: Axis::Q,
