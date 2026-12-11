@@ -6,7 +6,6 @@ use islandtrait::types::{Clue, Round, ShipId};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Second Island of In Rust We T(rust) :D
-
 const BERTHS: usize = 3;
 const LEVELS: u32 = 4;
 
