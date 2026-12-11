@@ -1,4 +1,5 @@
 use islandtrait::island::{Island, IslandInit, IslandResponse, MoorResponse};
+use islandtrait::island::{OptionalServiceResponse, RepairHullResponse};
 use islandtrait::types::{Clue, Params, Round, Seed, ShipId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,6 +14,8 @@ const WAIT_SPREAD: u64 = 5;
 /// Clue levels within one stay: level 0 is "wait", levels `1..LEVELS` are weakened Clues
 /// getting stronger, and level `LEVELS` is the full-strength Clue.
 const LEVELS: u32 = 4;
+/// Hull points granted by a repair, at most once per stay.
+const REPAIR_POINTS: u32 = 1;
 /// First Island of In Rust We Trust.
 ///
 /// Guarantees:
@@ -27,6 +30,9 @@ const LEVELS: u32 = 4;
 ///   Clue, after which the Island has nothing more to offer it;
 /// - the wait quoted to a Ship when it moors never changes during that stay;
 /// - a Ship that leaves before being served loses its progress: mooring again starts a new wait;
+/// - it repairs a moored Ship's hull by `REPAIR_POINTS` at most once per stay (whether the
+///   Chart offers the repair once after mooring or every round) and refuses otherwise, so it
+///   never harms a Ship;
 /// - at most `berths` Ships are moored at once;
 /// - `berths` and `total_wait` depend only on `IslandInit::seed` and `IslandInit::params`,
 ///   so copies with different seeds behave differently;
@@ -44,7 +50,8 @@ pub struct InRustWeTrust1 {
     map_radius: u32,
     /// Ships currently moored here.
     moored: BTreeSet<ShipId>,
-    /// The current stay of each moored Ship: its quoted wait and the rounds already waited.
+    /// The current stay of each moored Ship: its quoted wait, the rounds already waited and
+    /// whether it was repaired.
     stays: BTreeMap<ShipId, Stay>,
     /// Ships that already received the full-strength Clue.
     served_full: BTreeSet<ShipId>,
@@ -59,12 +66,18 @@ struct Stay {
     quote: u32,
     /// Rounds the Ship has waited so far in this stay, never more than `quote`.
     waited: u32,
+    /// Whether the Ship's hull was already repaired during this stay.
+    repaired: bool,
 }
 
 impl Stay {
-    /// Starts a stay with the given quote and no rounds waited yet.
+    /// Starts a stay with the given quote, no rounds waited yet and no repair given yet.
     fn new(quote: u32) -> Self {
-        Self { quote, waited: 0 }
+        Self {
+            quote,
+            waited: 0,
+            repaired: false,
+        }
     }
     /// Rounds still to wait for the full Clue; 0 once the quote is paid. Never panics.
     fn remaining(self) -> u32 {
@@ -228,6 +241,19 @@ impl Island for InRustWeTrust1 {
             stay.wait_one_round();
         }
     }
+
+    fn repair_hull(&mut self, ship: ShipId) -> RepairHullResponse {
+        // one repair per stay: the flag lives in the stay, so a new mooring allows a new repair
+        // and calling this every round or once after moor gives the same result
+        match self.stays.get_mut(&ship) {
+            Some(stay) if !stay.repaired => {
+                stay.repaired = true;
+                OptionalServiceResponse::Accepted(REPAIR_POINTS)
+            }
+            // already repaired in this stay, or not moored (caller error: answer, don't panic)
+            _ => OptionalServiceResponse::Refused,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -235,7 +261,6 @@ mod tests {
     use super::*;
     use clue::{Axis, Bound};
     use geometry::Cell;
-    use islandtrait::island::OptionalServiceResponse;
 
     const CLUE: Clue = Clue::HalfPlane {
         axis: Axis::Q,
@@ -518,14 +543,80 @@ mod tests {
         assert!(!island.has_more_to_offer(ship));
     }
 
-    // This Island offers neither hull repairs nor mooring history.
+    // Mooring history is not offered yet.
     #[test]
-    fn optional_services_are_not_offered() {
+    fn history_is_not_offered_yet() {
         let mut island = island();
         let ship = ShipId(0);
         island.moor(ship);
-        assert_eq!(island.repair_hull(ship), OptionalServiceResponse::NotImplemented);
         assert_eq!(island.ask_history(ship), OptionalServiceResponse::NotImplemented);
+    }
+
+    // The first repair in a stay grants REPAIR_POINTS; every later call in the same stay is refused, also after more rounds.
+    #[test]
+    fn repair_once_per_stay() {
+        let mut island = island();
+        let ship = ShipId(0);
+        island.moor(ship);
+        assert_eq!(island.repair_hull(ship), OptionalServiceResponse::Accepted(1));
+        assert_eq!(island.repair_hull(ship), OptionalServiceResponse::Refused);
+
+        // the Chart may offer services every round (§8.2): still no second repair
+        for round in 2..2 + island.total_wait + 5 {
+            island.round_advance(round);
+            assert_eq!(island.repair_hull(ship), OptionalServiceResponse::Refused);
+        }
+    }
+
+    // Leaving and mooring again starts a new stay, which can be repaired again.
+    #[test]
+    fn new_stay_can_be_repaired_again() {
+        let mut island = island();
+        let ship = ShipId(0);
+        island.moor(ship);
+        assert_eq!(island.repair_hull(ship), OptionalServiceResponse::Accepted(1));
+
+        island.leave_berth(ship);
+        island.moor(ship);
+        assert_eq!(island.repair_hull(ship), OptionalServiceResponse::Accepted(1));
+        assert_eq!(island.repair_hull(ship), OptionalServiceResponse::Refused);
+    }
+
+    // Mooring twice keeps the same stay, so it does not allow a second repair.
+    #[test]
+    fn mooring_twice_does_not_allow_a_second_repair() {
+        let mut island = island();
+        let ship = ShipId(0);
+        island.moor(ship);
+        assert_eq!(island.repair_hull(ship), OptionalServiceResponse::Accepted(1));
+        island.moor(ship);
+        assert_eq!(island.repair_hull(ship), OptionalServiceResponse::Refused);
+    }
+
+    // A Ship that is not moored (never moored, or already left) is refused, and nothing panics.
+    #[test]
+    fn unmoored_ship_is_not_repaired() {
+        let mut island = island();
+        let ship = ShipId(0);
+        assert_eq!(island.repair_hull(ship), OptionalServiceResponse::Refused);
+        assert!(!island.is_moored(ship));
+
+        island.moor(ship);
+        island.leave_berth(ship);
+        assert_eq!(island.repair_hull(ship), OptionalServiceResponse::Refused);
+    }
+
+    // One Ship's repair does not use up another Ship's repair.
+    #[test]
+    fn repair_is_per_ship() {
+        let mut island = island();
+        let (a, b) = (ShipId(0), ShipId(1));
+        island.moor(a);
+        island.moor(b);
+        assert_eq!(island.repair_hull(a), OptionalServiceResponse::Accepted(1));
+        assert_eq!(island.repair_hull(b), OptionalServiceResponse::Accepted(1));
+        assert_eq!(island.repair_hull(a), OptionalServiceResponse::Refused);
+        assert_eq!(island.repair_hull(b), OptionalServiceResponse::Refused);
     }
 
     fn island_from(seed: Seed, params: Params) -> InRustWeTrust1 {
