@@ -1,9 +1,19 @@
 [package]
 name = "island"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+publish = false
 
-[dependencies]
-common = {package = "ap-2026-common-code",git ="https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026",branch = "main"}
 [lints]
 workspace = true
+
+[dependencies]
+geometry.workspace = true
+shared.workspace = true
+clue.workspace = true
+islandtrait.workspace = true
+logging.workspace = true
+
+[dev-dependencies]
+conformance.workspace = true
