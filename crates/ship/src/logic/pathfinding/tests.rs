@@ -44,13 +44,7 @@ fn shut_by(wind: Direction) -> Direction {
 }
 
 /// Replays `route` move by move and checks every rule the Admiralty enforces.
-fn assert_valid_route(
-    route: &Route,
-    map: &impl Map,
-    wind: &WindTable,
-    rock_damage: u32,
-    start: State,
-) {
+fn assert_valid_route(route: &Route, map: &impl Map, wind: &WindTable, rock_damage: u32, start: State) {
     let (mut cell, mut hull, mut earliest) = (start.cell(), start.hull(), start.round());
     for planned in &route.moves {
         assert!(planned.depart >= earliest, "departs before it can act");
@@ -59,11 +53,7 @@ fn assert_valid_route(
             .into_iter()
             .find(|&d| cell.neighbour(d) == planned.to)
             .expect("each move goes to a neighbour");
-        assert_ne!(
-            direction.relative_angle(wind.at(planned.depart)),
-            3,
-            "shut course"
-        );
+        assert_ne!(direction.relative_angle(wind.at(planned.depart)), 3, "shut course");
         match entry(map, &none(), planned.to) {
             Entry::Closed => panic!("enters a closed cell"),
             Entry::Clear => {}
@@ -74,10 +64,7 @@ fn assert_valid_route(
         }
         cell = planned.to;
     }
-    assert_eq!(
-        (cell, hull, earliest),
-        (route.goal, route.hull_left, route.arrival)
-    );
+    assert_eq!((cell, hull, earliest), (route.goal, route.hull_left, route.arrival));
 }
 
 // ---------------------------------------------------------------- entry
@@ -132,16 +119,9 @@ fn horizon_is_exclusive_for_the_departure() {
 fn a_long_shut_run_is_still_found() {
     let wind = WindTable::new(989, 200);
     for round in 22..31 {
-        assert_eq!(
-            Direction::East.relative_angle(wind.at(round)),
-            3,
-            "round {round}"
-        );
+        assert_eq!(Direction::East.relative_angle(wind.at(round)), 3, "round {round}");
     }
-    assert_eq!(
-        first_open_round(Direction::East, 22, 22 + FAR, &wind),
-        Some(31)
-    );
+    assert_eq!(first_open_round(Direction::East, 22, 22 + FAR, &wind), Some(31));
 }
 
 // ------------------------------------------------------------- heuristic
@@ -150,11 +130,7 @@ fn a_long_shut_run_is_still_found() {
 fn heuristic_is_the_distance_to_the_nearest_goal() {
     assert_eq!(heuristic(ORIGIN, &[]), None);
     assert_eq!(heuristic(ORIGIN, &[ORIGIN]), Some(0));
-    let goals = [
-        Cell { q: 5, r: 0 },
-        Cell { q: 2, r: 0 },
-        Cell { q: -4, r: 0 },
-    ];
+    let goals = [Cell { q: 5, r: 0 }, Cell { q: 2, r: 0 }, Cell { q: -4, r: 0 }];
     assert_eq!(heuristic(ORIGIN, &goals), Some(2));
 }
 
@@ -184,14 +160,7 @@ fn successors_charge_a_rock_only_when_the_hull_survives() {
         }
     });
     let hull_after = |hull: u32, damage: u32| {
-        successors(
-            &map,
-            &wind(),
-            &none(),
-            damage,
-            State::new(ORIGIN, 0, hull),
-            FAR,
-        )
+        successors(&map, &wind(), &none(), damage, State::new(ORIGIN, 0, hull), FAR)
             .into_iter()
             .find(|(_, s)| s.cell() == Cell { q: 1, r: 0 })
             .map(|(_, s)| s.hull())
@@ -207,10 +176,7 @@ fn successors_charge_a_rock_only_when_the_hull_survives() {
 fn standing_on_a_goal_gives_an_empty_route_even_past_the_horizon() {
     let start = State::new(ORIGIN, 10, 3);
     let route = route_to_nearest(&open_sea(3), &wind(), &none(), 2, start, &[ORIGIN], 0).unwrap();
-    assert_eq!(
-        (route.goal, route.arrival, route.hull_left),
-        (ORIGIN, 10, 3)
-    );
+    assert_eq!((route.goal, route.arrival, route.hull_left), (ORIGIN, 10, 3));
     assert!(route.moves.is_empty());
 }
 
@@ -220,10 +186,7 @@ fn a_horizon_below_the_distance_is_none_whatever_the_wind() {
     let goal = [Cell { q: 3, r: 0 }];
     let start = State::new(ORIGIN, 5, 3);
     // Three cells away: at least 3 rounds, so arrival >= 8.
-    assert_eq!(
-        route_to_nearest(&map, &wind(), &none(), 2, start, &goal, 7),
-        None
-    );
+    assert_eq!(route_to_nearest(&map, &wind(), &none(), 2, start, &goal, 7), None);
     assert!(route_to_nearest(&map, &wind(), &none(), 2, start, &goal, 5 + FAR).is_some());
 }
 
@@ -264,15 +227,7 @@ fn a_single_rock_needs_more_hull_than_the_damage() {
     let wind = wind();
     let goal = [Cell { q: 2, r: 0 }];
     let run = |hull: u32, damage: u32| {
-        route_to_nearest(
-            &map,
-            &wind,
-            &none(),
-            damage,
-            State::new(ORIGIN, 0, hull),
-            &goal,
-            FAR,
-        )
+        route_to_nearest(&map, &wind, &none(), damage, State::new(ORIGIN, 0, hull), &goal, FAR)
     };
     let route = run(3, 2).expect("hull 3 survives one rock");
     assert_eq!(route.hull_left, 1);
@@ -306,18 +261,11 @@ fn the_nearest_of_several_goals_matches_the_best_single_goal() {
     let map = open_sea(5);
     let wind = wind();
     let start = State::new(ORIGIN, 6, 3);
-    let goals = [
-        Cell { q: 4, r: -1 },
-        Cell { q: -3, r: 2 },
-        Cell { q: 0, r: 4 },
-    ];
+    let goals = [Cell { q: 4, r: -1 }, Cell { q: -3, r: 2 }, Cell { q: 0, r: 4 }];
     let table = arrival_rounds(&map, &wind, &none(), 2, start, 6 + FAR);
     let best = goals.iter().map(|g| table[g]).min().unwrap();
     let route = route_to_nearest(&map, &wind, &none(), 2, start, &goals, 6 + FAR).unwrap();
-    assert_eq!(
-        (route.arrival, route.hull_left),
-        (best.round, best.hull_left)
-    );
+    assert_eq!((route.arrival, route.hull_left), (best.round, best.hull_left));
 }
 
 // -------------------------------------------------------- arrival_rounds
@@ -327,13 +275,7 @@ fn with_no_time_left_the_table_holds_only_the_start() {
     let start = State::new(ORIGIN, 9, 2);
     let table = arrival_rounds(&open_sea(2), &wind(), &none(), 2, start, 9);
     assert_eq!(table.len(), 1);
-    assert_eq!(
-        table[&ORIGIN],
-        Arrival {
-            round: 9,
-            hull_left: 2
-        }
-    );
+    assert_eq!(table[&ORIGIN], Arrival { round: 9, hull_left: 2 });
 }
 
 #[test]
@@ -352,10 +294,7 @@ fn the_table_agrees_with_route_to_nearest_cell_by_cell() {
             for (cell, arrival) in &table {
                 let route = route_to_nearest(&map, &wind, &none(), 2, start, &[*cell], round + FAR)
                     .expect("in the table, so reachable");
-                assert_eq!(
-                    (route.arrival, route.hull_left),
-                    (arrival.round, arrival.hull_left)
-                );
+                assert_eq!((route.arrival, route.hull_left), (arrival.round, arrival.hull_left));
             }
         }
     }

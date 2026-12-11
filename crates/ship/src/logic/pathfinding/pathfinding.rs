@@ -168,12 +168,7 @@ pub fn entry(map: &impl Map, blocked: &BTreeSet<Cell>, cell: Cell) -> Entry {
 ///
 /// The wind of round `r` is `wind.at(r)` ([`WindTable::at`]).
 #[must_use]
-pub fn first_open_round(
-    direction: Direction,
-    from: Round,
-    horizon: Round,
-    wind: &WindTable,
-) -> Option<Round> {
+pub fn first_open_round(direction: Direction, from: Round, horizon: Round, wind: &WindTable) -> Option<Round> {
     // Departing in round r arrives in round r + 1, so we need r + 1 <= horizon
     let last_departure = horizon.checked_sub(1)?;
     // An open round always exists within 60 rounds of `from`, so look no further
@@ -238,20 +233,22 @@ pub fn route_to_nearest(
     //edge cases
     let h0 = heuristic(start.cell(), goals)?;
     if h0 == 0 {
-        return Some( Route{
+        return Some(Route {
             goal: start.cell(),
             arrival: start.round(),
             hull_left: start.hull(),
-            moves: Vec::new()
-        })
+            moves: Vec::new(),
+        });
     }
-    if start.round() + h0 > horizon { return None; }
+    if start.round() + h0 > horizon {
+        return None;
+    }
     // open list, ordered by (f, Reverse(hull), h, state)
     // Reverse(hull) comes before h because with same f the algorithm should
     // prioritize remaining hull instead of heuristic
     let mut open: BTreeSet<(u32, Reverse<u32>, u32, State)> = BTreeSet::new();
     // states that are final
-    let mut settled: BTreeSet<(Cell, u32)> = BTreeSet::new();      // (cell, hull)
+    let mut settled: BTreeSet<(Cell, u32)> = BTreeSet::new(); // (cell, hull)
     // best arrival round found so far for each (cell, hull)
     let mut best: BTreeMap<(Cell, u32), Round> = BTreeMap::new();
     // the parent of each state, to rebuild the route
@@ -274,11 +271,19 @@ pub fn route_to_nearest(
         for (_direction, next) in successors(map, wind, blocked, rock_damage, current, horizon) {
             let key = (next.cell(), next.hull());
             //if already present continue
-            if settled.contains(&key) { continue; }
+            if settled.contains(&key) {
+                continue;
+            }
             //compute heuristic
-            let Some(h) = heuristic(next.cell(), goals) else { continue };
-            if next.round() + h > horizon { continue; }
-            if best.get(&key).is_some_and(|&r| r <= next.round()) { continue; }
+            let Some(h) = heuristic(next.cell(), goals) else {
+                continue;
+            };
+            if next.round() + h > horizon {
+                continue;
+            }
+            if best.get(&key).is_some_and(|&r| r <= next.round()) {
+                continue;
+            }
 
             //update best results and parent for routing
             best.insert(key, next.round());
@@ -287,22 +292,27 @@ pub fn route_to_nearest(
             open.insert((next.round() + h, Reverse(next.hull()), h, next));
         }
     }
-    None   // the queue is empty so no goal can be reached within horizon
+    None // the queue is empty so no goal can be reached within horizon
 }
 
 ///Builds the route from start to `goal_state` using parent tree
-fn build_route(goal_state: State, parent: &BTreeMap<State, State>, start: State) -> Route{
+fn build_route(goal_state: State, parent: &BTreeMap<State, State>, start: State) -> Route {
     let mut moves = Vec::new();
     let mut state = goal_state;
     while state != start {
-        moves.push(PlannedMove { depart: state.round() - 1, to: state.cell() });
+        moves.push(PlannedMove {
+            depart: state.round() - 1,
+            to: state.cell(),
+        });
         state = parent[&state];
     }
     moves.reverse();
-    Route { goal: goal_state.cell(),
+    Route {
+        goal: goal_state.cell(),
         arrival: goal_state.round(),
         hull_left: goal_state.hull(),
-        moves}
+        moves,
+    }
 }
 
 /// Best [`Arrival`] for every reachable cell: the same search with `h = 0`,
@@ -327,9 +337,11 @@ pub fn arrival_rounds(
     best.insert((start.cell(), start.hull()), start.round());
 
     //pop head of queue
-    while let Some((_,_, current)) = open.pop_first(){
+    while let Some((_, _, current)) = open.pop_first() {
         //add current cell to results
-        if !settled.insert((current.cell(), current.hull())) { continue; }
+        if !settled.insert((current.cell(), current.hull())) {
+            continue;
+        }
         result.entry(current.cell()).or_insert(Arrival {
             round: current.round(),
             hull_left: current.hull(),
@@ -337,8 +349,12 @@ pub fn arrival_rounds(
         //push neighbors to queue (if not present and if it found a better path)
         for (_direction, next) in successors(map, wind, blocked, rock_damage, current, horizon) {
             let key = (next.cell(), next.hull());
-            if settled.contains(&key) { continue; }
-            if best.get(&key).is_some_and(|&r| r <= next.round()) { continue; }
+            if settled.contains(&key) {
+                continue;
+            }
+            if best.get(&key).is_some_and(|&r| r <= next.round()) {
+                continue;
+            }
             best.insert(key, next.round());
             open.insert((next.round(), Reverse(next.hull()), next));
         }
