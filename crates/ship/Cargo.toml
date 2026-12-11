@@ -1,9 +1,25 @@
 [package]
 name = "ship"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
-
-[dependencies]
+rust-version.workspace = true
+publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+geometry.workspace = true
+shared.workspace = true
+wind.workspace = true
+clue.workspace = true
+views.workspace = true
+messages.workspace = true
+shiptrait.workspace = true
+islandtrait.workspace = true
+logging.workspace = true
+
+crossbeam-channel.workspace = true
+
+[dev-dependencies]
+conformance.workspace = true

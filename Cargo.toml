@@ -4,14 +4,31 @@ default-members = ["crates/game"]
 resolver = "3"
 
 [workspace.package]
+version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+publish = false
 
 [workspace.dependencies]
-admirality = { path = "crates/admirality" }
+admiralty = { path = "crates/admiralty" }
 cartographer = { path = "crates/cartographer" }
 chart = { path = "crates/chart" }
 island = { path = "crates/island" }
 ship = { path = "crates/ship" }
+
+geometry = { package = "ap-2026-common-code-geometry", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", branch = "main" }
+shared = { package = "ap-2026-common-code-shared", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", branch = "main" }
+wind = { package = "ap-2026-common-code-wind", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", branch = "main" }
+clue = { package = "ap-2026-common-code-clues", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", branch = "main" }
+conformance = { package = "ap-2026-common-code-conformance", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", branch = "main" }
+islandtrait = { package = "ap-2026-common-code-islandtrait", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", branch = "main" }
+logging = { package = "ap-2026-common-code-logging", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", branch = "main" }
+messages = { package = "ap-2026-common-code-messages", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", branch = "main" }
+shiptrait = { package = "ap-2026-common-code-shiptrait", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", branch = "main" }
+views = { package = "ap-2026-common-code-views", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", branch = "main" }
+
+crossbeam-channel = "0.5"
+thiserror = "2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
