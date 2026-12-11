@@ -222,11 +222,10 @@ impl Island for InRustWeTrust1 {
     }
 
     fn round_advance(&mut self, _round: Round) {
-        // every moored ship that is not served yet has waited one more round
-        for (ship, stay) in &mut self.stays {
-            if !self.served_full.contains(ship) {
-                stay.wait_one_round();
-            }
+        // every moored ship has waited one more round
+        // (a served ship's count is never read: ask_clue and remaining_wait check served_full first)
+        for stay in self.stays.values_mut() {
+            stay.wait_one_round();
         }
     }
 }
