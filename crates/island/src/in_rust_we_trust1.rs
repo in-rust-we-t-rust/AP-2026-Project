@@ -10,10 +10,19 @@ const BERTH_CHOICES: u64 = 2;
 const WAIT_DIVISOR: u32 = 20;
 /// How many extra rounds the seed can add to the base wait (`0..WAIT_SPREAD`).
 const WAIT_SPREAD: u64 = 5;
+/// Clue levels within one stay: level 0 is "wait", levels `1..LEVELS` are weakened Clues
+/// getting stronger, and level `LEVELS` is the full-strength Clue.
+const LEVELS: u32 = 4;
 /// First Island of In Rust We Trust.
 ///
 /// Guarantees:
-/// - it never lies: every Clue it answers with is its original Clue (no weakening yet);
+/// - it never lies: every Clue it answers with is its original Clue or a weakening of it of the
+///   same kind, so every cell that satisfies the original also satisfies the answer;
+/// - pay as you go: during one stay, the longer a Ship waits, the stronger the Clue it gets
+///   (never weaker than an earlier answer in the same stay); `Nearer` Clues are never weakened,
+///   so for them the Ship waits for the full Clue;
+/// - a `Wait(n)` answer means a better answer after `n` more rounds moored; within a stay the
+///   `n` only go down;
 /// - a Ship that stays moored for `total_wait` rounds always receives the full-strength
 ///   Clue, after which the Island has nothing more to offer it;
 /// - the wait quoted to a Ship when it moors never changes during that stay;
@@ -31,6 +40,8 @@ pub struct InRustWeTrust1 {
     berths: usize,
     /// Rounds a Ship must stay moored before it gets the full Clue (from seed and `round_cap`).
     total_wait: u32,
+    /// Radius of the archipelago (`Params::archipelago_radius`), needed to weaken the Clue.
+    map_radius: u32,
     /// Ships currently moored here.
     moored: BTreeSet<ShipId>,
     /// The current stay of each moored Ship: its quoted wait and the rounds already waited.
@@ -66,6 +77,23 @@ impl Stay {
             self.waited += 1;
         }
     }
+    /// Clue level reached so far: `waited * LEVELS / quote`, from 0 (nothing yet) to `LEVELS`
+    /// (full Clue, reached exactly when the quote is paid). Never panics, even for quote 0.
+    // it turns rounds waited into a level from 0 to 4
+    fn level(self) -> u32 {
+        if self.waited >= self.quote {
+            return LEVELS;
+        }
+        // u64 so the product cannot overflow; waited < quote here, so quote > 0 and the result < LEVELS
+        let level = u64::from(self.waited) * u64::from(LEVELS) / u64::from(self.quote);
+        u32::try_from(level).unwrap_or(LEVELS)
+    }
+    /// Rounds still to wait to reach clue `level`; 0 if already reached. Never panics.
+    fn rounds_to_level(self, level: u32) -> u32 {
+        // smallest w with w * LEVELS / quote >= level is ceil(level * quote / LEVELS)
+        let needed = (u64::from(level) * u64::from(self.quote)).div_ceil(u64::from(LEVELS));
+        u32::try_from(needed).unwrap_or(u32::MAX).saturating_sub(self.waited)
+    }
 }
 
 /// Mixes `seed` into a well-spread 64-bit value using `SplitMix64` formula.
@@ -99,6 +127,21 @@ fn total_wait_from(seed: Seed, params: &Params) -> u32 {
     base.saturating_add(extra).min(cap)
 }
 
+impl InRustWeTrust1 {
+    /// The Clue given at partial `level` (`1..LEVELS`): the original weakened by
+    /// `(LEVELS - level) * step`, with `step = map_radius / LEVELS` (at least 1), so a higher
+    /// level gives a stronger (or, when weakening saturates, equal) Clue.
+    /// Always the same kind as the original and never stronger than it; if weakening fails,
+    /// the original itself. Never panics.
+    //how much it weakens, level 1 weakens 3 steps, level 2 two steps, level 3 one step. So each level is stronger than the one before.
+    fn weakened(&self, level: u32) -> Clue {
+        //It scales with the map. So it stays meaningful instead of being trivially small. Minimum 1 so even with a small map there's some weakening
+        let step = (self.map_radius / LEVELS).max(1);
+        let times = LEVELS.saturating_sub(level).saturating_mul(step);
+        // the error value is never inspected, so this works whatever error type weaken returns
+        self.clue.weaken(self.map_radius, times).unwrap_or(self.clue)
+    }
+}
 impl Island for InRustWeTrust1 {
     fn new(init: IslandInit) -> Self {
         // stores clue, derives berths and wait from seed and params, starts empty sets
@@ -106,6 +149,7 @@ impl Island for InRustWeTrust1 {
             clue: init.clue,
             berths: berths_from(init.seed),
             total_wait: total_wait_from(init.seed, &init.params),
+            map_radius: init.params.archipelago_radius,
             moored: BTreeSet::new(),
             stays: BTreeMap::new(),
             served_full: BTreeSet::new(),
@@ -144,18 +188,24 @@ impl Island for InRustWeTrust1 {
         if self.served_full.contains(&ship) {
             return IslandResponse::NothingMore;
         }
-        if !self.moored.contains(&ship) {
+        // only moored Ships have a stay
+        let Some(stay) = self.stays.get(&ship).copied() else {
             // The Chart should never ask for a Ship that is not moored; answer, don't panic.
             return IslandResponse::Refused;
-        }
-        //match remaining rounds, in practice the default 0 is never used because an unmoored ship has already been answered Refused
-        match self.stays.get(&ship).map_or(0, |stay| stay.remaining()) {
-            0 => {
-                // TODO: Have to decide if we answer with a weakened Clue (same kind) on early visits.
-                self.served_full.insert(ship);
-                IslandResponse::Respond(self.clue)
-            }
-            n => IslandResponse::Wait(n),
+        };
+        let level = stay.level();
+        if level >= LEVELS {
+            // quote paid: the full Clue
+            self.served_full.insert(ship);
+            IslandResponse::Respond(self.clue)
+        } else if matches!(self.clue, Clue::Nearer { .. }) {
+            // Nearer is never weakened (it can fail near the map edge): wait for the full Clue
+            IslandResponse::Wait(stay.remaining())
+        } else if level == 0 {
+            // nothing earned yet: wait until the first weakened Clue
+            IslandResponse::Wait(stay.rounds_to_level(1))
+        } else {
+            IslandResponse::Respond(self.weakened(level))
         }
     }
 
@@ -185,6 +235,7 @@ impl Island for InRustWeTrust1 {
 mod tests {
     use super::*;
     use clue::{Axis, Bound};
+    use geometry::Cell;
     use islandtrait::island::OptionalServiceResponse;
 
     const CLUE: Clue = Clue::HalfPlane {
@@ -200,7 +251,7 @@ mod tests {
         })
     }
 
-    // A moored Ship that waits total_wait rounds gets the full Clue, then NothingMore.
+    // A moored Ship that waits total_wait rounds gets the full Clue, then NothingMore; before that it gets only Wait or weakened Clues.
     #[test]
     fn full_clue_after_waiting_then_nothing_more() {
         let mut island = island();
@@ -208,7 +259,10 @@ mod tests {
         island.moor(ship);
 
         for round in 2..2 + island.total_wait {
-            assert!(matches!(island.ask_clue(ship), IslandResponse::Wait(_)));
+            let answer = island.ask_clue(ship);
+            assert!(matches!(answer, IslandResponse::Wait(_) | IslandResponse::Respond(_)));
+            assert_ne!(answer, IslandResponse::Respond(CLUE));
+            assert!(island.has_more_to_offer(ship));
             island.round_advance(round);
         }
 
@@ -299,7 +353,7 @@ mod tests {
 
         island.moor(ship);
         assert_eq!(island.remaining_wait(ship), Some(wait));
-        assert_eq!(island.ask_clue(ship), IslandResponse::Wait(wait));
+        assert_eq!(island.ask_clue(ship), IslandResponse::Wait(wait.div_ceil(LEVELS)));
     }
 
     // The quote fixed at mooring stays the same for the whole stay, while the wait goes down by one per round.
@@ -363,7 +417,7 @@ mod tests {
         }
         island.moor(ship);
         assert_eq!(island.remaining_wait(ship), Some(wait));
-        assert_eq!(island.ask_clue(ship), IslandResponse::Wait(wait));
+        assert_eq!(island.ask_clue(ship), IslandResponse::Wait(wait.div_ceil(LEVELS)));
     }
 
     // Each Ship pays its own wait one Ship's waiting does not help another.
@@ -385,7 +439,9 @@ mod tests {
             island.round_advance(round);
         }
         assert_eq!(island.ask_clue(early), IslandResponse::Respond(CLUE));
-        assert_eq!(island.ask_clue(late), IslandResponse::Wait(2));
+        assert_eq!(island.remaining_wait(late), Some(2));
+        assert_ne!(island.ask_clue(late), IslandResponse::Respond(CLUE));
+        assert!(island.has_more_to_offer(late));
     }
 
     // Repeated calls to the read-only methods leave the Island's state unchanged.
@@ -533,6 +589,195 @@ mod tests {
                 assert!(island.total_wait >= 1, "cap {cap}, seed {seed}");
                 assert!(island.total_wait <= (cap / 2).max(1), "cap {cap}, seed {seed}");
             }
+        }
+    }
+
+    fn island_with(clue: Clue, seed: Seed, params: Params) -> InRustWeTrust1 {
+        InRustWeTrust1::new(IslandInit { clue, seed, params })
+    }
+
+    // Moors `ship` and asks for the Clue once per round until the quote is paid; returns every answer, the last one being the full Clue.
+    fn answers_for_one_stay(island: &mut InRustWeTrust1, ship: ShipId) -> Vec<IslandResponse> {
+        island.moor(ship);
+        let mut answers = Vec::new();
+        for (_, round) in (0..=island.total_wait).zip(2..) {
+            answers.push(island.ask_clue(ship));
+            island.round_advance(round);
+        }
+        answers
+    }
+
+    fn clues_in(answers: &[IslandResponse]) -> Vec<Clue> {
+        answers
+            .iter()
+            .filter_map(|answer| match answer {
+                IslandResponse::Respond(clue) => Some(*clue),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn waits_in(answers: &[IslandResponse]) -> Vec<u32> {
+        answers
+            .iter()
+            .filter_map(|answer| match answer {
+                IslandResponse::Wait(n) => Some(*n),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Partial Clues are the same kind and weaker than the full one, each level is strictly stronger, and the stay ends with the full Clue.
+    #[test]
+    fn partial_clues_grow_level_by_level() {
+        let mut island = island();
+        let answers = answers_for_one_stay(&mut island, ShipId(0));
+        assert_eq!(answers.last(), Some(&IslandResponse::Respond(CLUE)));
+
+        let clues = clues_in(&answers);
+        let (full, partial) = clues.split_last().expect("at least the full Clue");
+        assert_eq!(*full, CLUE);
+        for clue in partial {
+            assert_eq!(clue.is_weaker_than(CLUE), Ok(true), "{clue:?}");
+        }
+
+        let mut levels = partial.to_vec();
+        levels.dedup();
+        assert_eq!(u32::try_from(levels.len()), Ok(LEVELS - 1));
+        for pair in levels.windows(2) {
+            assert_eq!(pair[0].is_weaker_than(pair[1]), Ok(true), "{pair:?}");
+        }
+
+        // default map radius 12 → step 3 → the bound is relaxed by 9, then 6, then 3
+        let relaxed = |n| Clue::HalfPlane {
+            axis: Axis::Q,
+            bound: Bound::AtLeast(1 - n),
+        };
+        assert_eq!(levels, vec![relaxed(9), relaxed(6), relaxed(3)]);
+    }
+
+    // For many seeds and game lengths: Waits come first and strictly decrease (the first is ceil(quote / LEVELS)), then Clues never get weaker, ending with the full Clue.
+    #[test]
+    fn answers_only_get_better_during_a_stay() {
+        for cap in [2, 3, 10, 200, 1000] {
+            for seed in 0..20 {
+                let mut island = island_from(seed, Params::default().with_round_cap(cap));
+                let answers = answers_for_one_stay(&mut island, ShipId(0));
+                let context = format!("cap {cap}, seed {seed}: {answers:?}");
+
+                let waits = waits_in(&answers);
+                assert_eq!(waits.first(), Some(&island.total_wait.div_ceil(LEVELS)), "{context}");
+                assert!(waits.iter().all(|&n| n > 0), "{context}");
+                assert!(waits.windows(2).all(|w| w[1] < w[0]), "{context}");
+                assert!(
+                    answers[..waits.len()]
+                        .iter()
+                        .all(|a| matches!(a, IslandResponse::Wait(_))),
+                    "{context}"
+                );
+
+                let clues = clues_in(&answers);
+                assert_eq!(clues.last(), Some(&CLUE), "{context}");
+                for pair in clues.windows(2) {
+                    assert!(
+                        pair[0] == pair[1] || pair[0].is_weaker_than(pair[1]) == Ok(true),
+                        "{context}"
+                    );
+                }
+            }
+        }
+    }
+
+    // A Nearer Clue is never weakened: the Ship gets Waits counting down to the full Clue.
+    #[test]
+    fn nearer_clue_is_never_weakened() {
+        let nearer = Clue::Nearer {
+            a: Cell { q: 0, r: 0 },
+            b: Cell { q: 2, r: -1 },
+        };
+        let mut island = island_with(nearer, 42, Params::default());
+        let wait = island.total_wait;
+        let answers = answers_for_one_stay(&mut island, ShipId(0));
+
+        let expected_waits: Vec<u32> = (1..=wait).rev().collect();
+        assert_eq!(waits_in(&answers), expected_waits);
+        assert_eq!(clues_in(&answers), vec![nearer]);
+    }
+
+    // Over the whole map, every cell where the original Clue holds also satisfies every answer, including saturating weakenings.
+    #[test]
+    fn every_answer_keeps_every_true_cell() {
+        let params = Params::default();
+        let clues = [
+            Clue::Within {
+                centre: Cell { q: 1, r: -2 },
+                radius: 3,
+            },
+            Clue::Beyond {
+                centre: Cell { q: 0, r: 0 },
+                radius: 5,
+            },
+            // radius smaller than the weakening: saturates at 0
+            Clue::Beyond {
+                centre: Cell { q: 2, r: 2 },
+                radius: 1,
+            },
+            Clue::HalfPlane {
+                axis: Axis::S,
+                bound: Bound::AtMost(-4),
+            },
+            CLUE,
+        ];
+        let map: Vec<Cell> = Cell { q: 0, r: 0 }.disc(params.archipelago_radius).collect();
+
+        for original in clues {
+            let mut island = island_with(original, 7, params);
+            for answer in clues_in(&answers_for_one_stay(&mut island, ShipId(0))) {
+                assert!(
+                    answer == original || answer.is_weaker_than(original) == Ok(true),
+                    "{answer:?}"
+                );
+                for &cell in &map {
+                    assert!(
+                        !original.holds(cell) || answer.holds(cell),
+                        "{original:?} → {answer:?} at {cell:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // A one-round quote and a zero map radius do not panic and still end with the full Clue.
+    #[test]
+    fn tiny_quote_and_map_are_safe() {
+        let mut island = island_from(0, Params::default().with_round_cap(2));
+        assert_eq!(island.total_wait, 1);
+        let answers = answers_for_one_stay(&mut island, ShipId(0));
+        assert_eq!(answers, vec![IslandResponse::Wait(1), IslandResponse::Respond(CLUE)]);
+
+        let mut island = island_from(0, Params::default().with_archipelago_radius(0));
+        let answers = answers_for_one_stay(&mut island, ShipId(0));
+        assert_eq!(answers.last(), Some(&IslandResponse::Respond(CLUE)));
+    }
+
+    // Clue levels and the rounds to reach them agree, also for quotes smaller than LEVELS and quote 0.
+    #[test]
+    fn stay_levels_match_rounds_to_level() {
+        for quote in 0..20 {
+            let mut stay = Stay::new(quote);
+            for _ in 0..=quote {
+                for level in 0..=LEVELS {
+                    let reached = stay.level() >= level;
+                    assert_eq!(
+                        stay.rounds_to_level(level) == 0,
+                        reached,
+                        "quote {quote}, {stay:?}, level {level}"
+                    );
+                }
+                assert_eq!(stay.rounds_to_level(LEVELS), stay.remaining());
+                stay.wait_one_round();
+            }
+            assert_eq!(stay.level(), LEVELS);
         }
     }
 }
