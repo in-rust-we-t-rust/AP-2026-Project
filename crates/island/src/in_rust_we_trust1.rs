@@ -1,25 +1,34 @@
 use islandtrait::island::{Island, IslandInit, IslandResponse, MoorResponse};
-use islandtrait::types::{Clue, Round, ShipId};
+use islandtrait::types::{Clue, Params, Round, Seed, ShipId};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// How many Ships may be moored here at the same time.
-// TODO: Have to choose the berth count.
-const BERTHS: usize = 2;
-
-/// Rounds a Ship must stay moored before it is answered.
-// TODO: what does the price depend on? Need to discuss
-const BASE_WAIT: u32 = 3;
+/// Fewest berths an Island of this type has.
+const MIN_BERTHS: usize = 2;
+/// How many different berth counts the seed can pick from (`MIN_BERTHS..MIN_BERTHS + BERTH_CHOICES`).
+const BERTH_CHOICES: u64 = 2;
+/// The base wait is `round_cap / WAIT_DIVISOR` rounds (5% of the game).
+const WAIT_DIVISOR: u32 = 20;
+/// How many extra rounds the seed can add to the base wait (`0..WAIT_SPREAD`).
+const WAIT_SPREAD: u64 = 5;
+/// First Island of In Rust We Trust.
+///
 /// Guarantees:
 /// - it never lies: every Clue it answers with is its original Clue (no weakening yet);
-/// - a Ship that moors and waits `BASE_WAIT` rounds always receives the full-strength
+/// - a Ship that stays moored for `total_wait` rounds always receives the full-strength
 ///   Clue, after which the Island has nothing more to offer it;
-/// - at most `BERTHS` Ships are moored at once;
+/// - at most `berths` Ships are moored at once;
+/// - `berths` and `total_wait` depend only on `IslandInit::seed` and `IslandInit::params`,
+///   so copies with different seeds behave differently;
 /// - it is deterministic and never panics.
 #[derive(Debug)]
 pub struct InRustWeTrust1 {
     // using BTree because Hashmap iterates in different order on different runs, BTree iterates in ascending order on ShipId
     /// The clue handed over by the Chart at construction.
     clue: Clue,
+    /// How many Ships may be moored here at the same time (2 or 3, from the seed).
+    berths: usize,
+    /// Rounds a Ship must stay moored before it gets the full Clue (from seed and `round_cap`).
+    total_wait: u32,
     /// Ships currently moored here.
     moored: BTreeSet<ShipId>,
     /// Rounds each moored Ship must still wait before being answered.
@@ -28,12 +37,44 @@ pub struct InRustWeTrust1 {
     served_full: BTreeSet<ShipId>,
 }
 
+/// Mixes `seed` into a well-spread 64-bit value using `SplitMix64` formula.
+/// The same seed always gives the same value, nearby seeds give very different values.
+/// Never panics: all arithmetic wraps.
+fn mix(seed: Seed) -> u64 {
+    let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Number of berths for the Island built from `seed`: in `MIN_BERTHS..MIN_BERTHS + BERTH_CHOICES`. So we get 2 or 3 berths.
+fn berths_from(seed: Seed) -> usize {
+    let extra = usize::try_from(mix(seed) % BERTH_CHOICES).unwrap_or(0);
+    MIN_BERTHS + extra
+}
+
+/// Rounds of waiting for the full Clue, for the Island built from `seed` and `params`.
+/// It is `round_cap / WAIT_DIVISOR` (at least 1) plus `0..WAIT_SPREAD` rounds picked by the seed,
+/// capped at half of `round_cap` (at least 1), so the result is always at least 1 and a Ship
+/// can always be served within the game. Never panics.
+fn total_wait_from(seed: Seed, params: &Params) -> u32 {
+    //base is 5% of the game length
+    let base = (params.round_cap / WAIT_DIVISOR).max(1);
+    // use the high bits so the wait is not tied to the berth count, there are 0 to 4 extra rounds
+    let extra = u32::try_from((mix(seed) >> 32) % WAIT_SPREAD).unwrap_or(0);
+    //wait is never more than half the game, so a ship can get served in time
+    let cap = (params.round_cap / 2).max(1);
+    //if sum overflows, it stays at the maximum instead of panicking
+    base.saturating_add(extra).min(cap)
+}
+
 impl Island for InRustWeTrust1 {
     fn new(init: IslandInit) -> Self {
-        // TODO: use `init.seed` for a PRNG and `init.params` if the policy needs them.
-        //stores clue and starts empty sets
+        // stores clue, derives berths and wait from seed and params, starts empty sets
         Self {
             clue: init.clue,
+            berths: berths_from(init.seed),
+            total_wait: total_wait_from(init.seed, &init.params),
             moored: BTreeSet::new(),
             waiting: BTreeMap::new(),
             served_full: BTreeSet::new(),
@@ -41,17 +82,17 @@ impl Island for InRustWeTrust1 {
     }
 
     fn moor(&mut self, ship: ShipId) {
-        // add the ship to moored, if the insert is new start countdown at BASE_WAIT
+        // add the ship to moored, if the insert is new start countdown at total_wait
         if self.moored.insert(ship) {
             // TODO : Need to decide whether earlier waiting progress carries over
-            self.waiting.insert(ship, BASE_WAIT);
+            self.waiting.insert(ship, self.total_wait);
         }
     }
 
     fn can_moor(&self, ship: ShipId) -> MoorResponse {
         // Accepted if the Ship is already moored or a berth is free, else NoBerth
         // TODO: Have to decide criteria for MoorResponse::Refused.
-        if self.moored.contains(&ship) || self.moored.len() < BERTHS {
+        if self.moored.contains(&ship) || self.moored.len() < self.berths {
             MoorResponse::Accepted
         } else {
             MoorResponse::NoBerth
@@ -113,7 +154,6 @@ mod tests {
     use super::*;
     use clue::{Axis, Bound};
     use islandtrait::island::OptionalServiceResponse;
-    use islandtrait::types::Params;
 
     const CLUE: Clue = Clue::HalfPlane {
         axis: Axis::Q,
@@ -128,14 +168,14 @@ mod tests {
         })
     }
 
-    // A moored Ship that waits BASE_WAIT rounds gets the full Clue, then NothingMore.
+    // A moored Ship that waits total_wait rounds gets the full Clue, then NothingMore.
     #[test]
     fn full_clue_after_waiting_then_nothing_more() {
         let mut island = island();
         let ship = ShipId(0);
         island.moor(ship);
 
-        for round in 2..2 + BASE_WAIT {
+        for round in 2..2 + island.total_wait {
             assert!(matches!(island.ask_clue(ship), IslandResponse::Wait(_)));
             island.round_advance(round);
         }
@@ -150,12 +190,13 @@ mod tests {
     #[test]
     fn berths_are_limited_and_freed_on_leave() {
         let mut island = island();
-        let ships: Vec<ShipId> = (0..=u8::try_from(BERTHS).unwrap_or(u8::MAX)).map(ShipId).collect();
-        for &ship in &ships[..BERTHS] {
+        let berths = island.berths;
+        let ships: Vec<ShipId> = (0..=u8::try_from(berths).unwrap_or(u8::MAX)).map(ShipId).collect();
+        for &ship in &ships[..berths] {
             island.moor(ship);
         }
 
-        let late = ships[BERTHS];
+        let late = ships[berths];
         assert_eq!(island.can_moor(late), MoorResponse::NoBerth);
         island.leave_berth(ships[0]);
         assert_eq!(island.can_moor(late), MoorResponse::Accepted);
@@ -214,49 +255,55 @@ mod tests {
     #[test]
     fn leaving_resets_waiting_progress() {
         let mut island = island();
+        let wait = island.total_wait;
         let ship = ShipId(0);
         island.moor(ship);
         island.round_advance(2);
         island.round_advance(3);
-        assert_eq!(island.remaining_wait(ship), Some(BASE_WAIT - 2));
+        assert_eq!(island.remaining_wait(ship), Some(wait - 2));
 
         island.leave_berth(ship);
         assert_eq!(island.remaining_wait(ship), None);
 
         island.moor(ship);
-        assert_eq!(island.remaining_wait(ship), Some(BASE_WAIT));
-        assert_eq!(island.ask_clue(ship), IslandResponse::Wait(BASE_WAIT));
+        assert_eq!(island.remaining_wait(ship), Some(wait));
+        assert_eq!(island.ask_clue(ship), IslandResponse::Wait(wait));
     }
 
     // Rounds that pass before a Ship moors do not shorten its wait.
     #[test]
     fn rounds_at_sea_do_not_count() {
         let mut island = island();
+        let wait = island.total_wait;
         let ship = ShipId(0);
         for round in 2..20 {
             island.round_advance(round);
         }
         island.moor(ship);
-        assert_eq!(island.remaining_wait(ship), Some(BASE_WAIT));
-        assert_eq!(island.ask_clue(ship), IslandResponse::Wait(BASE_WAIT));
+        assert_eq!(island.remaining_wait(ship), Some(wait));
+        assert_eq!(island.ask_clue(ship), IslandResponse::Wait(wait));
     }
 
     // Each Ship pays its own wait one Ship's waiting does not help another.
     #[test]
     fn each_ship_has_its_own_countdown() {
         let mut island = island();
+        let wait = island.total_wait;
         let (early, late) = (ShipId(0), ShipId(1));
         island.moor(early);
         island.round_advance(2);
         island.round_advance(3);
         island.moor(late);
 
-        assert_eq!(island.remaining_wait(early), Some(BASE_WAIT - 2));
-        assert_eq!(island.remaining_wait(late), Some(BASE_WAIT));
+        assert_eq!(island.remaining_wait(early), Some(wait - 2));
+        assert_eq!(island.remaining_wait(late), Some(wait));
 
-        island.round_advance(4);
+        // the remaining wait - 2 rounds: early is done, late is still 2 rounds behind
+        for round in 4..2 + wait {
+            island.round_advance(round);
+        }
         assert_eq!(island.ask_clue(early), IslandResponse::Respond(CLUE));
-        assert_eq!(island.ask_clue(late), IslandResponse::Wait(BASE_WAIT - 1));
+        assert_eq!(island.ask_clue(late), IslandResponse::Wait(2));
     }
 
     // Repeated calls to the read-only methods leave the Island's state unchanged.
@@ -283,6 +330,7 @@ mod tests {
     #[test]
     fn odd_call_orders_do_not_panic() {
         let mut island = island();
+        let wait = island.total_wait;
         let ship = ShipId(0);
 
         // Rounds with nobody moored.
@@ -292,7 +340,7 @@ mod tests {
         island.moor(ship);
         island.round_advance(3);
         island.moor(ship);
-        assert_eq!(island.remaining_wait(ship), Some(BASE_WAIT - 1));
+        assert_eq!(island.remaining_wait(ship), Some(wait - 1));
         assert!(island.is_moored(ship));
 
         // Many more rounds than needed: the countdown stops at zero.
@@ -320,7 +368,7 @@ mod tests {
         let mut island = island();
         let ship = ShipId(0);
         island.moor(ship);
-        for round in 2..2 + BASE_WAIT {
+        for round in 2..2 + island.total_wait {
             island.round_advance(round);
         }
         assert_eq!(island.ask_clue(ship), IslandResponse::Respond(CLUE));
@@ -341,5 +389,68 @@ mod tests {
         island.moor(ship);
         assert_eq!(island.repair_hull(ship), OptionalServiceResponse::NotImplemented);
         assert_eq!(island.ask_history(ship), OptionalServiceResponse::NotImplemented);
+    }
+
+    fn island_from(seed: Seed, params: Params) -> InRustWeTrust1 {
+        InRustWeTrust1::new(IslandInit {
+            clue: CLUE,
+            seed,
+            params,
+        })
+    }
+
+    // With the default params the wait is 10..15 rounds and there are 2 or 3 berths.
+    #[test]
+    fn default_params_give_expected_ranges() {
+        for seed in 0..100 {
+            let island = island_from(seed, Params::default());
+            assert!((10..15).contains(&island.total_wait), "seed {seed}");
+            assert!((2..=3).contains(&island.berths), "seed {seed}");
+        }
+    }
+
+    // The same seed and params always build the same Island.
+    #[test]
+    fn same_seed_gives_same_configuration() {
+        for seed in [0, 1, 42, Seed::MAX] {
+            let first = island_from(seed, Params::default());
+            let second = island_from(seed, Params::default());
+            assert_eq!(first.total_wait, second.total_wait);
+            assert_eq!(first.berths, second.berths);
+        }
+    }
+
+    // Different seeds give different copies: every wait and berth count is used.
+    #[test]
+    fn different_seeds_give_different_copies() {
+        let mut waits = BTreeSet::new();
+        let mut berths = BTreeSet::new();
+        for seed in 0..100 {
+            let island = island_from(seed, Params::default());
+            waits.insert(island.total_wait);
+            berths.insert(island.berths);
+        }
+        assert_eq!(waits.len(), 5);
+        assert_eq!(berths.len(), 2);
+    }
+
+    // The wait follows `round_cap`: a longer game means a longer wait.
+    #[test]
+    fn wait_scales_with_round_cap() {
+        let short = island_from(7, Params::default().with_round_cap(100));
+        let long = island_from(7, Params::default().with_round_cap(400));
+        assert_eq!(long.total_wait - short.total_wait, 400 / 20 - 100 / 20);
+    }
+
+    // Tiny and huge round caps neither panic nor give a wait of 0 or longer than half the game.
+    #[test]
+    fn extreme_round_caps_are_safe() {
+        for cap in [0, 1, 2, 3, 10, Round::MAX] {
+            for seed in [0, 1, 42, Seed::MAX] {
+                let island = island_from(seed, Params::default().with_round_cap(cap));
+                assert!(island.total_wait >= 1, "cap {cap}, seed {seed}");
+                assert!(island.total_wait <= (cap / 2).max(1), "cap {cap}, seed {seed}");
+            }
+        }
     }
 }
