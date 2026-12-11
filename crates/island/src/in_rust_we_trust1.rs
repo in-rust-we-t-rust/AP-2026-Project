@@ -16,6 +16,8 @@ const WAIT_SPREAD: u64 = 5;
 /// - it never lies: every Clue it answers with is its original Clue (no weakening yet);
 /// - a Ship that stays moored for `total_wait` rounds always receives the full-strength
 ///   Clue, after which the Island has nothing more to offer it;
+/// - the wait quoted to a Ship when it moors never changes during that stay;
+/// - a Ship that leaves before being served loses its progress: mooring again starts a new wait;
 /// - at most `berths` Ships are moored at once;
 /// - `berths` and `total_wait` depend only on `IslandInit::seed` and `IslandInit::params`,
 ///   so copies with different seeds behave differently;
@@ -31,10 +33,39 @@ pub struct InRustWeTrust1 {
     total_wait: u32,
     /// Ships currently moored here.
     moored: BTreeSet<ShipId>,
-    /// Rounds each moored Ship must still wait before being answered.
-    waiting: BTreeMap<ShipId, u32>,
+    /// The current stay of each moored Ship: its quoted wait and the rounds already waited.
+    stays: BTreeMap<ShipId, Stay>,
     /// Ships that already received the full-strength Clue.
     served_full: BTreeSet<ShipId>,
+}
+
+/// One uninterrupted stay of a Ship at this Island.
+/// Created when the Ship moors and dropped when it leaves, so waiting progress never
+/// carries over from one stay to the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stay {
+    /// Rounds the Ship must wait for the full Clue, fixed when it moors and never changed after.
+    quote: u32,
+    /// Rounds the Ship has waited so far in this stay, never more than `quote`.
+    waited: u32,
+}
+
+impl Stay {
+    /// Starts a stay with the given quote and no rounds waited yet.
+    fn new(quote: u32) -> Self {
+        Self { quote, waited: 0 }
+    }
+    /// Rounds still to wait for the full Clue; 0 once the quote is paid. Never panics.
+    fn remaining(self) -> u32 {
+        //saturating_sub() stops at 0 instead of underflowing.
+        self.quote.saturating_sub(self.waited)
+    }
+    /// Counts one more round waited, stopping at the quote so it can never overflow.
+    fn wait_one_round(&mut self) {
+        if self.waited < self.quote {
+            self.waited += 1;
+        }
+    }
 }
 
 /// Mixes `seed` into a well-spread 64-bit value using `SplitMix64` formula.
@@ -76,16 +107,16 @@ impl Island for InRustWeTrust1 {
             berths: berths_from(init.seed),
             total_wait: total_wait_from(init.seed, &init.params),
             moored: BTreeSet::new(),
-            waiting: BTreeMap::new(),
+            stays: BTreeMap::new(),
             served_full: BTreeSet::new(),
         }
     }
 
     fn moor(&mut self, ship: ShipId) {
-        // add the ship to moored, if the insert is new start countdown at total_wait
+        // add the ship to moored; a new mooring starts a new stay with the price fixed now
+        // (a duplicate moor keeps the current stay and its progress)
         if self.moored.insert(ship) {
-            // TODO : Need to decide whether earlier waiting progress carries over
-            self.waiting.insert(ship, self.total_wait);
+            self.stays.insert(ship, Stay::new(self.total_wait));
         }
     }
 
@@ -104,10 +135,9 @@ impl Island for InRustWeTrust1 {
     }
 
     fn leave_berth(&mut self, ship: ShipId) {
-        // remove ship from moored and drop countdown
+        // remove ship from moored and end its stay: leaving resets progress
         self.moored.remove(&ship);
-        // TODO: Have to decide if we want to keep the progress
-        self.waiting.remove(&ship);
+        self.stays.remove(&ship);
     }
 
     fn ask_clue(&mut self, ship: ShipId) -> IslandResponse {
@@ -118,7 +148,8 @@ impl Island for InRustWeTrust1 {
             // The Chart should never ask for a Ship that is not moored; answer, don't panic.
             return IslandResponse::Refused;
         }
-        match self.waiting.get(&ship).copied().unwrap_or(0) {
+        //match remaining rounds, in practice the default 0 is never used because an unmoored ship has already been answered Refused
+        match self.stays.get(&ship).map_or(0, |stay| stay.remaining()) {
             0 => {
                 // TODO: Have to decide if we answer with a weakened Clue (same kind) on early visits.
                 self.served_full.insert(ship);
@@ -132,7 +163,8 @@ impl Island for InRustWeTrust1 {
         if self.served_full.contains(&ship) {
             return None;
         }
-        self.waiting.get(&ship).copied()
+        //get the remaining rounds to wait
+        self.stays.get(&ship).map(|stay| stay.remaining())
     }
 
     fn has_more_to_offer(&self, ship: ShipId) -> bool {
@@ -140,10 +172,10 @@ impl Island for InRustWeTrust1 {
     }
 
     fn round_advance(&mut self, _round: Round) {
-        // decrease countdowwn by 1 for each moored ship, using saturating_sub so it stops at 0
-        for (ship, left) in &mut self.waiting {
-            if self.moored.contains(ship) {
-                *left = left.saturating_sub(1);
+        // every moored ship that is not served yet has waited one more round
+        for (ship, stay) in &mut self.stays {
+            if !self.served_full.contains(ship) {
+                stay.wait_one_round();
             }
         }
     }
@@ -268,6 +300,56 @@ mod tests {
         island.moor(ship);
         assert_eq!(island.remaining_wait(ship), Some(wait));
         assert_eq!(island.ask_clue(ship), IslandResponse::Wait(wait));
+    }
+
+    // The quote fixed at mooring stays the same for the whole stay, while the wait goes down by one per round.
+    #[test]
+    fn quote_is_fixed_for_the_whole_stay() {
+        let mut island = island();
+        let wait = island.total_wait;
+        let ship = ShipId(0);
+        island.moor(ship);
+        assert_eq!(island.stays.get(&ship), Some(&Stay::new(wait)));
+
+        for (waited, round) in (1..=wait).zip(2..) {
+            island.round_advance(round);
+            let stay = island.stays.get(&ship).copied();
+            assert_eq!(stay.map(|s| s.quote), Some(wait));
+            assert_eq!(island.remaining_wait(ship), Some(wait - waited));
+        }
+    }
+
+    // Leaving ends the stay, and a new mooring starts from zero rounds waited at the same quote.
+    #[test]
+    fn new_stay_starts_from_zero() {
+        let mut island = island();
+        let wait = island.total_wait;
+        let ship = ShipId(0);
+        island.moor(ship);
+        for round in 2..5 {
+            island.round_advance(round);
+        }
+
+        island.leave_berth(ship);
+        assert!(!island.stays.contains_key(&ship));
+
+        island.moor(ship);
+        assert_eq!(island.stays.get(&ship), Some(&Stay::new(wait)));
+    }
+
+    // Rounds waited stop at the quote, however many rounds pass.
+    #[test]
+    fn waited_never_exceeds_quote() {
+        let mut stay = Stay::new(3);
+        for _ in 0..10 {
+            stay.wait_one_round();
+        }
+        assert_eq!(stay.waited, 3);
+        assert_eq!(stay.remaining(), 0);
+
+        let mut free = Stay::new(0);
+        free.wait_one_round();
+        assert_eq!(free.remaining(), 0);
     }
 
     // Rounds that pass before a Ship moors do not shorten its wait.
