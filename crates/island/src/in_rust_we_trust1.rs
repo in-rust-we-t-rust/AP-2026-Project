@@ -186,9 +186,14 @@ impl Island for InRustWeTrust1 {
         // (a duplicate moor keeps the current stay and its progress)
         if self.moored.insert(ship) {
             self.stays.insert(ship, Stay::new(self.total_wait));
-            // remember the visit; a second visit in the same round is not a new round
+            // remember the visit, keeping the list strictly ascending: a second visit in the same
+            // round adds nothing, and so does a round older than the last one
             let visits = self.history.entry(ship).or_default();
-            if visits.last() != Some(&self.round) {
+            let is_newer = match visits.last() {
+                Some(&last) => self.round > last, //only a later round is added
+                None => true, //first visit, always add
+            };
+            if is_newer {
                 visits.push(self.round);
             }
         }
@@ -375,15 +380,27 @@ mod tests {
         island.moor(a);
         island.moor(b);
         log.push(format!("{:?}", island.can_moor(c)));
-        for round in 2..10 {
+        // long enough for a and c to be served, so every branch of can_moor is played too
+        for round in 2..40 {
             for ship in [a, b, c] {
                 log.push(format!("{:?}", island.ask_clue(ship)));
                 log.push(format!("{:?}", island.remaining_wait(ship)));
                 log.push(format!("{:?}", island.has_more_to_offer(ship)));
+                log.push(format!("{:?}", island.can_moor(ship)));
+                log.push(format!("{:?}", island.repair_hull(ship)));
+                log.push(format!("{:?}", island.ask_history(ship)));
             }
             if round == 4 {
                 island.leave_berth(b);
                 island.moor(c);
+            }
+            if round == 30 {
+                // a was served long ago: it leaves and tries to come back
+                island.leave_berth(a);
+                island.moor(b);
+                if island.can_moor(a) == MoorResponse::Accepted {
+                    island.moor(a);
+                }
             }
             island.round_advance(round);
         }
@@ -1049,5 +1066,233 @@ mod tests {
             }
             assert_eq!(stay.level(), LEVELS);
         }
+    }
+
+    // ------------------------------------------------------------ promises
+
+    // Every `Wait(n)` is kept: after exactly n more rounds moored the Island answers with a Clue.
+    // Checked for every kind of Clue (Nearer included), many seeds and game lengths.
+    #[test]
+    fn wait_n_is_followed_by_a_clue_after_n_rounds() {
+        let clues = [
+            CLUE,
+            Clue::Within {
+                centre: Cell { q: 2, r: -1 },
+                radius: 4,
+            },
+            Clue::Beyond {
+                centre: Cell { q: -3, r: 1 },
+                radius: 5,
+            },
+            Clue::Nearer {
+                a: Cell { q: 0, r: 0 },
+                b: Cell { q: 2, r: -1 },
+            },
+        ];
+        for clue in clues {
+            for cap in [2, 3, 10, 200, 1000] {
+                for seed in 0..10 {
+                    let mut island = island_with(clue, seed, Params::default().with_round_cap(cap));
+                    let ship = ShipId(0);
+                    island.moor(ship);
+                    let last_round = 2 + island.total_wait;
+                    let context = format!("{clue:?}, cap {cap}, seed {seed}");
+
+                    let mut round = 2;
+                    loop {
+                        assert!(round <= last_round, "never served: {context}");
+                        match island.ask_clue(ship) {
+                            IslandResponse::Wait(n) => {
+                                for _ in 0..n {
+                                    island.round_advance(round);
+                                    round += 1;
+                                }
+                                let after = island.ask_clue(ship);
+                                assert!(
+                                    matches!(after, IslandResponse::Respond(_)),
+                                    "Wait({n}) then {after:?}: {context}"
+                                );
+                                if after == IslandResponse::Respond(clue) {
+                                    break;
+                                }
+                            }
+                            IslandResponse::Respond(answer) if answer == clue => break,
+                            IslandResponse::Respond(_) => {
+                                island.round_advance(round);
+                                round += 1;
+                            }
+                            other => panic!("unexpected {other:?}: {context}"),
+                        }
+                    }
+                    assert_eq!(island.ask_clue(ship), IslandResponse::NothingMore, "{context}");
+                }
+            }
+        }
+    }
+
+    // Must sell in the end: six Ships fight for 2 or 3 berths; each one that is turned away comes
+    // back, waits as long as asked and leaves once served. Every Ship gets the full Clue in time.
+    #[test]
+    fn every_ship_that_keeps_coming_back_is_served() {
+        for berths in [2, 3] {
+            let mut island = island_with_berths(berths);
+            let ships: Vec<ShipId> = (0..6).map(ShipId).collect();
+            let mut served = BTreeSet::new();
+            // the slowest Ship waits for the others in turn: at most 6 full waits, plus slack
+            let deadline = 2 + 6 * (island.total_wait + 2);
+
+            let mut round = 2;
+            while served.len() < ships.len() {
+                assert!(
+                    round <= deadline,
+                    "{berths} berths: only {served:?} served by round {round}"
+                );
+                for &ship in &ships {
+                    if served.contains(&ship) {
+                        continue;
+                    }
+                    if island.is_moored(ship) {
+                        if island.ask_clue(ship) == IslandResponse::Respond(CLUE) {
+                            served.insert(ship);
+                            island.leave_berth(ship);
+                        }
+                    } else if island.can_moor(ship) == MoorResponse::Accepted {
+                        island.moor(ship);
+                    }
+                }
+                island.round_advance(round);
+                round += 1;
+            }
+            for &ship in &ships {
+                assert!(!island.has_more_to_offer(ship));
+            }
+        }
+    }
+
+    // Honesty on many map sizes, for every kind of Clue, all three axes, both bound directions and
+    // centres near the edge: every cell of the map that satisfies the original satisfies every answer.
+    #[test]
+    fn answers_are_honest_on_every_map_size() {
+        for radius in [0, 1, 2, 5, 12, 30] {
+            let edge = i32::try_from(radius).unwrap_or(i32::MAX);
+            let mut clues = vec![
+                Clue::Within {
+                    centre: Cell { q: edge, r: 0 },
+                    radius: 2,
+                },
+                Clue::Within {
+                    centre: Cell { q: 0, r: 0 },
+                    radius: radius / 2,
+                },
+                Clue::Beyond {
+                    centre: Cell { q: -edge, r: edge },
+                    radius: radius / 2,
+                },
+                Clue::Beyond {
+                    centre: Cell { q: 0, r: 0 },
+                    radius: 1,
+                },
+                Clue::Nearer {
+                    a: Cell { q: edge, r: -edge },
+                    b: Cell { q: 0, r: 0 },
+                },
+            ];
+            for axis in [Axis::Q, Axis::R, Axis::S] {
+                clues.push(half_plane_clue(axis, Bound::AtLeast(edge / 2)));
+                clues.push(half_plane_clue(axis, Bound::AtMost(-edge / 2)));
+            }
+            let map: Vec<Cell> = Cell { q: 0, r: 0 }.disc(radius).collect();
+            let params = Params::default().with_archipelago_radius(radius);
+
+            for original in clues {
+                for seed in 0..3 {
+                    let mut island = island_with(original, seed, params);
+                    for answer in clues_in(&answers_for_one_stay(&mut island, ShipId(0))) {
+                        let context = format!("radius {radius}: {original:?} → {answer:?}");
+                        assert!(
+                            answer == original || answer.is_weaker_than(original) == Ok(true),
+                            "not a weakening of the same kind: {context}"
+                        );
+                        for &cell in &map {
+                            assert!(!original.holds(cell) || answer.holds(cell), "{context} at {cell:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn half_plane_clue(axis: Axis, bound: Bound) -> Clue {
+        Clue::HalfPlane { axis, bound }
+    }
+
+    // ---------------------------------------------------- odd Chart calls
+
+    // Round 0 and rounds going backwards (Chart bugs) never panic and never break the history:
+    // every list stays strictly ascending, and the Island keeps working.
+    #[test]
+    fn odd_round_numbers_keep_the_history_ascending() {
+        let mut island = island();
+        let (a, b) = (ShipId(0), ShipId(1));
+        island.round_advance(0);
+        island.moor(a); // round 0
+        island.round_advance(5);
+        island.leave_berth(a);
+        island.moor(a); // round 5
+        island.leave_berth(a);
+        island.round_advance(3);
+        island.moor(a); // round 3 is older than 5: hidden, not out of order
+
+        assert_eq!(
+            island.ask_history(b),
+            OptionalServiceResponse::Accepted(BTreeMap::from([(a, vec![0, 5])]))
+        );
+        // the stay itself works as usual
+        assert_eq!(island.remaining_wait(a), Some(island.total_wait));
+        assert!(island.is_moored(a));
+    }
+
+    // A huge archipelago radius never panics, and the answers stay honest near the Clue.
+    #[test]
+    fn huge_map_radius_is_safe() {
+        let params = Params::default().with_archipelago_radius(u32::MAX);
+        let clues = [
+            CLUE,
+            Clue::Within {
+                centre: Cell { q: 0, r: 0 },
+                radius: 3,
+            },
+            Clue::Beyond {
+                centre: Cell { q: 0, r: 0 },
+                radius: 3,
+            },
+        ];
+        let nearby: Vec<Cell> = Cell { q: 0, r: 0 }.disc(10).collect();
+        for original in clues {
+            let mut island = island_with(original, 0, params);
+            let answers = answers_for_one_stay(&mut island, ShipId(0));
+            assert_eq!(answers.last(), Some(&IslandResponse::Respond(original)));
+            for answer in clues_in(&answers) {
+                assert!(answer == original || answer.is_weaker_than(original) == Ok(true));
+                for &cell in &nearby {
+                    assert!(!original.holds(cell) || answer.holds(cell), "{answer:?} at {cell:?}");
+                }
+            }
+        }
+    }
+
+    // Asking for the history (also for a Ship that never moored) does not change the Island.
+    #[test]
+    fn ask_history_does_not_change_state() {
+        let mut island = island();
+        island.moor(ShipId(0));
+        island.round_advance(2);
+        island.moor(ShipId(1));
+        let before = format!("{island:?}");
+
+        for ship in (0..6).map(ShipId) {
+            assert!(matches!(island.ask_history(ship), OptionalServiceResponse::Accepted(_)));
+        }
+        assert_eq!(format!("{island:?}"), before);
     }
 }
