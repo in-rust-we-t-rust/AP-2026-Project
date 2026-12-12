@@ -1068,8 +1068,6 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------ promises
-
     // Every `Wait(n)` is kept: after exactly n more rounds moored the Island answers with a Clue.
     // Checked for every kind of Clue (Nearer included), many seeds and game lengths.
     #[test]
@@ -1225,8 +1223,6 @@ mod tests {
     fn half_plane_clue(axis: Axis, bound: Bound) -> Clue {
         Clue::HalfPlane { axis, bound }
     }
-
-    // ---------------------------------------------------- odd Chart calls
 
     // Round 0 and rounds going backwards (Chart bugs) never panic and never break the history:
     // every list stays strictly ascending, and the Island keeps working.
