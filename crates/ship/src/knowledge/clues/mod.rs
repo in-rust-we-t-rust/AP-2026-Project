@@ -53,7 +53,8 @@ pub struct IslandClue {
 /// Everything the Ship knows about where the Treasure is.
 ///
 /// Guarantees, as long as every Island Clue passed to [`ClueBook::record_island`] really came
-/// from an Island:
+/// from an Island and every cell passed to [`ClueBook::record_wrong_declaration`] really was
+/// declared wrongly:
 /// - [`ClueBook::certain`] always contains the Treasure's cell;
 /// - rumours never remove a cell from [`ClueBook::certain`];
 /// - a Ship is listed in [`ClueBook::liars`] only if it sent a Clue that is provably false;
@@ -135,6 +136,22 @@ impl ClueBook {
     /// `from` a liar.
     pub fn record_inherited(&mut self, from: ShipId, round: Round, clues: impl IntoIterator<Item = Clue>) {
         self.add_rumours(Source::Inherited(from), round, clues);
+    }
+
+    /// Records that a Ship declared `cell` and the game went on: the declaration was wrong, so
+    /// the Treasure is not in `cell`, and `cell` leaves [`ClueBook::certain`].
+    ///
+    /// Call it only for a declaration that did not end the game (an `Event::Declared` in a
+    /// round result that is not followed by `GameOver`): a correct declaration ends the game, so
+    /// every declaration seen while the game goes on was wrong. Called for a correct one, it
+    /// would remove the Treasure's cell and break the guarantees of [`ClueBook`].
+    ///
+    /// A `cell` that is not in [`ClueBook::certain`] changes nothing. With a smaller
+    /// [`ClueBook::certain`], rumours already received may now be proven false.
+    pub fn record_wrong_declaration(&mut self, cell: Cell) {
+        if self.certain.remove(&cell) {
+            self.find_liars();
+        }
     }
 
     /// Cells that satisfy every Island Clue and where the rules allow the Treasure to lie.
@@ -234,7 +251,13 @@ impl ClueBook {
         to_visit
     }
 
-    /// How many Islands' full-strength Clues the Ship holds: what ranks Ships when nobody wins.
+    /// How many Islands are known to have given their full-strength Clue (they answered
+    /// `NothingMore` after their last Clue).
+    ///
+    /// A lower bound of what ranks Ships when nobody wins: the ranking counts every held Clue
+    /// equal to one the Chart issued, also one received by letter or inherited, or one received
+    /// at full strength from an Island that was never asked again. The book cannot recognise
+    /// those.
     #[must_use]
     pub fn full_strength_count(&self) -> usize {
         self.island_clues.values().filter(|stored| stored.full_strength).count()
@@ -281,6 +304,12 @@ impl ClueBook {
         for rumour in &self.rumours {
             // Only letters can make a liar: an inherited Clue may have been forged for the victim.
             if let Source::Letter(sender) = rumour.source {
+                // A known liar stays a liar: skip its Clues. Checking a false Clue scans the whole
+                // certain set, and a Ship flooded with invented Clues would do it for each of
+                // them on every new letter.
+                if self.liars.contains(&sender) {
+                    continue;
+                }
                 if !self.could_be_true(rumour.clue) {
                     self.liars.insert(sender);
                 }

@@ -372,6 +372,150 @@ fn could_be_true_matches_the_certain_set() {
     assert!(!book.could_be_true(provably_false()));
 }
 
+// -------------------------------------------------- wrong declarations
+
+#[test]
+fn a_wrong_declaration_removes_the_cell_from_certain() {
+    let mut book = book_with_line();
+    let before = book.certain().len();
+    let declared = Cell { q: 1, r: 0 };
+    book.record_wrong_declaration(declared);
+
+    assert!(!book.certain().contains(&declared));
+    assert_eq!(book.certain().len(), before - 1);
+    assert!(book.certain().contains(&TREASURE));
+}
+
+#[test]
+fn a_wrong_declaration_outside_certain_changes_nothing() {
+    let mut book = book_with_line();
+    let before = book.clone();
+    book.record_wrong_declaration(ORIGIN);
+    assert_eq!(book, before);
+}
+
+#[test]
+fn wrong_declarations_can_leave_only_the_treasure() {
+    let mut book = book_with_line();
+    let others: Vec<Cell> = book.certain().iter().copied().filter(|&c| c != TREASURE).collect();
+    for cell in others {
+        assert_eq!(book.treasure(), None);
+        book.record_wrong_declaration(cell);
+    }
+    assert_eq!(book.treasure(), Some(TREASURE));
+}
+
+#[test]
+fn a_wrong_declaration_can_expose_a_liar() {
+    let mut book = book_with_line();
+    let south = Cell { q: 1, r: 4 };
+    // "The Treasure is exactly on (1, 4)": plausible until (1, 4) is ruled out.
+    book.record_letter(
+        ShipId(2),
+        5,
+        [Clue::Within {
+            centre: south,
+            radius: 0,
+        }],
+    );
+    assert!(book.liars().is_empty());
+
+    book.record_wrong_declaration(south);
+    assert_eq!(*book.liars(), BTreeSet::from([ShipId(2)]));
+}
+
+// ------------------------------------------------------- hostile Ships
+
+/// The `n`-th invented Clue: every kind, with centres, bounds and radii spread over `open_sea(6)`.
+/// Some are true of `TREASURE`, many are not.
+fn invented_clue(n: i32) -> Clue {
+    let q = n * 7 % 13 - 6;
+    let r = n * 11 % 13 - 6;
+    let centre = Cell { q, r };
+    let radius = n.unsigned_abs() % 5;
+    match n % 4 {
+        0 => Clue::Within { centre, radius },
+        1 => Clue::Beyond { centre, radius },
+        2 => {
+            let axis = match n / 4 % 3 {
+                0 => Axis::Q,
+                1 => Axis::R,
+                _ => Axis::S,
+            };
+            let bound = if n % 8 < 4 { Bound::AtLeast(q) } else { Bound::AtMost(q) };
+            half_plane(axis, bound)
+        }
+        _ => Clue::Nearer {
+            a: centre,
+            b: Cell { q: r, r: q },
+        },
+    }
+}
+
+/// main.pdf §10.5: a Ship must complete a game in which every other Ship sends it nothing but
+/// invented Clues for two hundred rounds. Here Ships 1–4 send the most the protocol allows (3
+/// letters of 4 Clues a round) for 200 rounds, and Ship 5 sends only true Clues.
+#[test]
+fn two_hundred_rounds_of_invented_clues_never_mislead_the_book() {
+    let mut book = book_with_line();
+    let certain = book.certain().clone();
+
+    let mut n = 0;
+    for round in 1..=200 {
+        for sender in 1..=4 {
+            for _letter in 0..3 {
+                let mut clues = Vec::new();
+                for _ in 0..4 {
+                    clues.push(invented_clue(n));
+                    n += 1;
+                }
+                book.record_letter(ShipId(sender), round, clues);
+            }
+        }
+        let honest = Clue::Within {
+            centre: TREASURE,
+            radius: round % 3,
+        };
+        book.record_letter(ShipId(5), round, [honest]);
+    }
+
+    // The liars are exactly the Ships that sent a Clue no certain cell satisfies.
+    let mut expected_liars = BTreeSet::new();
+    for rumour in book.rumours() {
+        let mut possible = false;
+        for &cell in &certain {
+            if rumour.clue.holds(cell) {
+                possible = true;
+            }
+        }
+        if !possible {
+            if let Source::Letter(sender) = rumour.source {
+                expected_liars.insert(sender);
+            }
+        }
+    }
+
+    assert_eq!(book.rumours().len(), 200 * (4 * 3 * 4 + 1));
+    assert_eq!(*book.certain(), certain, "rumours never touch the certain set");
+    assert!(book.certain().contains(&TREASURE));
+    assert_eq!(
+        expected_liars,
+        BTreeSet::from([ShipId(1), ShipId(2), ShipId(3), ShipId(4)])
+    );
+    assert_eq!(*book.liars(), expected_liars);
+    assert!(
+        !book.liars().contains(&ShipId(5)),
+        "the honest Ship is never called a liar"
+    );
+    let likely = book.likely();
+    assert!(!likely.is_empty());
+    assert!(likely.is_subset(&certain));
+
+    // The Islands still lead to the Treasure, whatever the rumours said.
+    book.record_island(IslandId(3), &IslandResponse::Respond(pinning_clues()[3]));
+    assert_eq!(book.treasure(), Some(TREASURE));
+}
+
 // --------------------------------------------------------- determinism
 
 #[test]
