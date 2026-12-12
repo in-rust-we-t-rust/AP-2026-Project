@@ -191,7 +191,7 @@ impl Island for InRustWeTrust1 {
             let visits = self.history.entry(ship).or_default();
             let is_newer = match visits.last() {
                 Some(&last) => self.round > last, //only a later round is added
-                None => true, //first visit, always add
+                None => true,                     //first visit, always add
             };
             if is_newer {
                 visits.push(self.round);
