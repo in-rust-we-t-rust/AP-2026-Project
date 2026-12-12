@@ -34,6 +34,11 @@ const REPAIR_POINTS: u32 = 1;
 ///   Chart offers the repair once after mooring or every round) and refuses otherwise, so it
 ///   never harms a Ship;
 /// - at most `berths` Ships are moored at once;
+/// - a Ship that already received the full Clue may moor again only if a berth stays free for
+///   the others after it (otherwise `Refused`), so served Ships never take the last berth from a
+///   Ship that still needs the Clue;
+/// - it tells a Ship the rounds in which the other Ships moored here (never the asking Ship's own
+///   visits): each list is in strictly ascending order and lists only real moorings;
 /// - `berths` and `total_wait` depend only on `IslandInit::seed` and `IslandInit::params`,
 ///   so copies with different seeds behave differently;
 /// - it is deterministic and never panics.
@@ -55,6 +60,10 @@ pub struct InRustWeTrust1 {
     stays: BTreeMap<ShipId, Stay>,
     /// Ships that already received the full-strength Clue.
     served_full: BTreeSet<ShipId>,
+    /// The current round: 1 at the start, then the value of the last `round_advance`.
+    round: Round,
+    /// For every Ship that ever moored here, the rounds in which it moored, ascending.
+    history: BTreeMap<ShipId, Vec<Round>>,
 }
 
 /// One uninterrupted stay of a Ship at this Island.
@@ -166,6 +175,9 @@ impl Island for InRustWeTrust1 {
             moored: BTreeSet::new(),
             stays: BTreeMap::new(),
             served_full: BTreeSet::new(),
+            // rounds are numbered from 1, and the first round_advance call is round 2
+            round: 1,
+            history: BTreeMap::new(),
         }
     }
 
@@ -174,17 +186,28 @@ impl Island for InRustWeTrust1 {
         // (a duplicate moor keeps the current stay and its progress)
         if self.moored.insert(ship) {
             self.stays.insert(ship, Stay::new(self.total_wait));
+            // remember the visit; a second visit in the same round is not a new round
+            let visits = self.history.entry(ship).or_default();
+            if visits.last() != Some(&self.round) {
+                visits.push(self.round);
+            }
         }
     }
 
     fn can_moor(&self, ship: ShipId) -> MoorResponse {
-        // Accepted if the Ship is already moored or a berth is free, else NoBerth
-        // TODO: Have to decide criteria for MoorResponse::Refused.
-        if self.moored.contains(&ship) || self.moored.len() < self.berths {
-            MoorResponse::Accepted
-        } else {
-            MoorResponse::NoBerth
+        // already moored: nothing changes
+        if self.moored.contains(&ship) {
+            return MoorResponse::Accepted;
         }
+        // every berth taken
+        if self.moored.len() >= self.berths {
+            return MoorResponse::NoBerth;
+        }
+        // a served Ship has nothing to buy: it may only take a berth if one stays free after it
+        if self.served_full.contains(&ship) && self.moored.len() + 1 >= self.berths {
+            return MoorResponse::Refused;
+        }
+        MoorResponse::Accepted
     }
 
     fn is_moored(&self, ship: ShipId) -> bool {
@@ -234,7 +257,9 @@ impl Island for InRustWeTrust1 {
         !self.served_full.contains(&ship)
     }
 
-    fn round_advance(&mut self, _round: Round) {
+    fn round_advance(&mut self, round: Round) {
+        // the Chart owns the round number: keep it for the history
+        self.round = round;
         // every moored ship has waited one more round
         // (a served ship's count is never read: ask_clue and remaining_wait check served_full first)
         for stay in self.stays.values_mut() {
@@ -253,6 +278,18 @@ impl Island for InRustWeTrust1 {
             // already repaired in this stay, or not moored (caller error: answer, don't panic)
             _ => OptionalServiceResponse::Refused,
         }
+    }
+
+    // full path, so the imports above (line 1 is not mine) keep their order under rustfmt
+    fn ask_history(&mut self, requester: ShipId) -> islandtrait::island::HistoryResponse {
+        // every other Ship's visits; the requester never sees itself (trait rule)
+        let mut disclosed = BTreeMap::new();
+        for (&ship, visits) in &self.history {
+            if ship != requester {
+                disclosed.insert(ship, visits.clone());
+            }
+        }
+        OptionalServiceResponse::Accepted(disclosed)
     }
 }
 
@@ -543,13 +580,156 @@ mod tests {
         assert!(!island.has_more_to_offer(ship));
     }
 
-    // Mooring history is not offered yet.
+    // A fresh Island has no history to tell: an empty map is a valid answer.
     #[test]
-    fn history_is_not_offered_yet() {
+    fn history_starts_empty() {
         let mut island = island();
+        assert_eq!(
+            island.ask_history(ShipId(0)),
+            OptionalServiceResponse::Accepted(BTreeMap::new())
+        );
+    }
+
+    // Every Ship hears the rounds in which the others moored, never its own visits.
+    #[test]
+    fn history_lists_the_other_ships_visits() {
+        let mut island = island();
+        let (a, b, c) = (ShipId(0), ShipId(1), ShipId(2));
+        island.moor(a); // round 1
+        island.round_advance(2);
+        island.moor(b); // round 2
+        island.leave_berth(a);
+        island.round_advance(3);
+        island.round_advance(4);
+        island.moor(a); // round 4
+
+        let history =
+            |pairs: &[(ShipId, Vec<Round>)]| OptionalServiceResponse::Accepted(pairs.iter().cloned().collect());
+        assert_eq!(island.ask_history(a), history(&[(b, vec![2])]));
+        assert_eq!(island.ask_history(b), history(&[(a, vec![1, 4])]));
+        assert_eq!(island.ask_history(c), history(&[(a, vec![1, 4]), (b, vec![2])]));
+    }
+
+    // Mooring twice is one visit; leaving and mooring again in the same round adds no duplicate round.
+    #[test]
+    fn history_has_no_duplicate_visits() {
+        let mut island = island();
+        let (a, b) = (ShipId(0), ShipId(1));
+        island.round_advance(2);
+        island.moor(a);
+        island.moor(a);
+        island.leave_berth(a);
+        island.moor(a);
+        island.round_advance(3);
+        island.moor(a); // still moored: not a new visit
+
+        assert_eq!(
+            island.ask_history(b),
+            OptionalServiceResponse::Accepted(BTreeMap::from([(a, vec![2])]))
+        );
+    }
+
+    // Over a long script of moorings and leavings, every list is strictly ascending and the requester never appears.
+    #[test]
+    fn history_lists_are_strictly_ascending() {
+        let mut island = island();
+        let ships: Vec<ShipId> = (0..6).map(ShipId).collect();
+        for round in 2..60 {
+            for (i, &ship) in (0_u32..).zip(&ships) {
+                // each Ship moors and leaves on its own rhythm
+                if (round + i) % 3 == 0 {
+                    island.leave_berth(ship);
+                } else if island.can_moor(ship) == MoorResponse::Accepted {
+                    island.moor(ship);
+                }
+            }
+            island.round_advance(round);
+        }
+
+        for &requester in &ships {
+            let OptionalServiceResponse::Accepted(history) = island.ask_history(requester) else {
+                panic!("history is always offered");
+            };
+            assert!(!history.contains_key(&requester));
+            assert!(!history.is_empty());
+            for visits in history.values() {
+                assert!(visits.windows(2).all(|w| w[0] < w[1]), "{visits:?}");
+            }
+        }
+    }
+
+    // An Island built from `seed` with the default params, which has `berths` berths.
+    fn island_with_berths(berths: usize) -> InRustWeTrust1 {
+        for seed in 0..100 {
+            let island = island_from(seed, Params::default());
+            if island.berths == berths {
+                return island;
+            }
+        }
+        panic!("no seed below 100 gives {berths} berths");
+    }
+
+    // Moors `ship`, waits out the quote, takes the full Clue and leaves.
+    fn serve(island: &mut InRustWeTrust1, ship: ShipId, first_round: Round) -> Round {
+        island.moor(ship);
+        let mut round = first_round;
+        for _ in 0..island.total_wait {
+            island.round_advance(round);
+            round += 1;
+        }
+        assert_eq!(island.ask_clue(ship), IslandResponse::Respond(CLUE));
+        island.leave_berth(ship);
+        round
+    }
+
+    // A served Ship may not take the last free berth, a Ship that still needs the Clue may.
+    #[test]
+    fn served_ship_does_not_take_the_last_berth() {
+        for berths in [2, 3] {
+            let mut island = island_with_berths(berths);
+            let served = ShipId(0);
+            let newcomer = ShipId(5);
+            serve(&mut island, served, 2);
+
+            // fill every berth but one
+            for id in 1..berths {
+                island.moor(ShipId(u8::try_from(id).unwrap_or(u8::MAX)));
+            }
+            assert_eq!(island.can_moor(served), MoorResponse::Refused, "{berths} berths");
+            assert_eq!(island.can_moor(newcomer), MoorResponse::Accepted, "{berths} berths");
+
+            // the last berth taken: nobody gets in
+            island.moor(newcomer);
+            assert_eq!(island.can_moor(served), MoorResponse::NoBerth, "{berths} berths");
+        }
+    }
+
+    // With at least two free berths a served Ship is welcome (e.g. for the repair).
+    #[test]
+    fn served_ship_is_welcome_when_berths_are_free() {
+        let mut island = island_with_berths(3);
+        let served = ShipId(0);
+        serve(&mut island, served, 2);
+        island.moor(ShipId(1));
+
+        assert_eq!(island.can_moor(served), MoorResponse::Accepted);
+        island.moor(served);
+        assert_eq!(island.repair_hull(served), OptionalServiceResponse::Accepted(1));
+        assert_eq!(island.ask_clue(served), IslandResponse::NothingMore);
+    }
+
+    // A served Ship that is still moored is not turned away.
+    #[test]
+    fn served_ship_already_moored_is_accepted() {
+        let mut island = island_with_berths(2);
         let ship = ShipId(0);
         island.moor(ship);
-        assert_eq!(island.ask_history(ship), OptionalServiceResponse::NotImplemented);
+        for round in 2..2 + island.total_wait {
+            island.round_advance(round);
+        }
+        assert_eq!(island.ask_clue(ship), IslandResponse::Respond(CLUE));
+        island.moor(ShipId(1));
+        assert_eq!(island.can_moor(ship), MoorResponse::Accepted);
     }
 
     // The first repair in a stay grants REPAIR_POINTS; every later call in the same stay is refused, also after more rounds.
