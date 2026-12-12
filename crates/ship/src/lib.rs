@@ -2,3 +2,4 @@
 #![deny(clippy::pedantic)]
 mod knowledge;
 mod logic;
+mod messages;
