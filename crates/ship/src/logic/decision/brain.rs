@@ -12,11 +12,11 @@ use islandtrait::island::IslandResponse;
 use messages::harness_prelude::{EndReason, Outcome};
 use messages::messages::info_types::{Action, Delivered};
 use messages::messages::message_types::AdmiraltyToShip;
-use shared::{IslandId, Params, Round, Seed, ShipId};
+use shared::{IslandId, Params, Round, Seed, ShipId, TurnToken};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::time::Duration;
-use views::{Event, Rejection, ShipView};
+use views::{Event, Rejection, ShipStatus, ShipView};
 
 use crate::knowledge::islands::IslandChart;
 use crate::logic::pathfinding::pathfinding::Route;
@@ -109,7 +109,7 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
     pub fn new(ship: ShipId, roster: Vec<ShipId>, params: Params, map: T, weather_seed: Seed) -> Self {
         let island_chart = IslandChart::new(&map);
         let islands = island_chart.ids().map(|id| (id, IslandStatus::Untried)).collect();
-
+        //todo!("create path")
         Memory {
             ship,
             params,
@@ -183,87 +183,19 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
     // ---------------------------------------------------------------- memory
 
     /// Reads the view and updates rival sightings. `None` if the Ship has sunk.
-    fn see(&mut self, round: Round, view: &ShipView) -> Option<OwnStatus> {
-        todo!()
+    fn round_open(&mut self, round: Round, deadline: Duration, view: &ShipView) -> Option<OwnStatus> {
+        match &view.ship_status {
+            ShipStatus::Sunk { sunk_round, full_strength_clues_at_sinking } => None,
+            ShipStatus::Afloat { position, hull, moored, ally, owned_clues } =>
+                Some(OwnStatus {
+                    position: position.clone(),
+                    hull: hull.clone(),
+                    moored: moored.clone(),
+                    ally: ally.clone()
+                })
+        }
     }
-
-    fn on_event(&mut self, round: Round, event: &Event) {
-        todo!()
-    }
-
-    fn on_answer(&mut self, round: Round, island: IslandId, answer: &IslandResponse) {
-        todo!()
-    }
-
-    /// A letter's Clues are claims: they may only narrow `believed`.
-    fn on_letter(&mut self, letter: &Delivered) {
-        todo!()
-    }
-
-    fn on_rejected(&mut self, round: Round, rejection: Rejection) {
-        todo!()
-    }
-
-    // ------------------------------------------------------------ candidates
-
-    /// Clear water, not next to land, more than 1 from every corner.
-    fn starting_cells(map: &T) -> BTreeSet<Cell> {
-        todo!()
-    }
-
-    /// Applies an Island's Clue to both sets.
-    fn narrow(&mut self, clue: Clue) {
-        todo!()
-    }
-
-    /// Removes a cell that was declared wrongly.
-    fn rule_out(&mut self, cell: Cell) {
-        todo!()
-    }
-
-    // ------------------------------------------------------------- decisions
-
-    /// `Declare` when standing on a candidate worth naming.
-    fn declare(&self, round: Round, me: OwnStatus) -> Option<Action> {
-        todo!()
-    }
-
-    /// Attack or escape.
-    fn engage(&self, round: Round, me: OwnStatus) -> Option<Action> {
-        todo!()
-    }
-
-    /// The rival worth a `Bombard` this round.
-    fn attack_target(&self, round: Round, me: OwnStatus) -> Option<ShipId> {
-        todo!()
-    }
-
-    /// The neighbouring cell to flee to, if the Ship is in danger.
-    fn escape_cell(&self, round: Round, me: OwnStatus) -> Option<Cell> {
-        todo!()
-    }
-
-    /// `AskClue` if moored and useful, `Moor` if next to the goal Island.
-    fn use_island(&self, round: Round, me: OwnStatus) -> Option<Action> {
-        todo!()
-    }
-
-    /// The next `Move` towards the goal, or `Hold` to wait for the wind.
-    fn sail(&mut self, round: Round, me: OwnStatus) -> Option<Action> {
-        todo!()
-    }
-
-    // ------------------------------------------------------------- itinerary
-
-    /// Keeps the current goal while it is still useful, otherwise picks one.
-    fn choose_goal(&self, round: Round, me: OwnStatus) -> Option<Goal> {
-        todo!()
-    }
-
-    /// The route to `goal`, avoiding rocks unless they save `ROCK_SAVING` rounds.
-    fn route_to(&self, round: Round, me: OwnStatus, goal: Goal) -> Option<Route> {
-        todo!()
-    }
+    //todo!("fn create_outbox")
 }
 
 impl<T> Strategy<T> for Brain<T>
@@ -284,7 +216,18 @@ where
     /// The best action for `round`. Returns `Action::Hold` if the Ship has sunk.
     fn decide(&mut self, round: Round, view: &ShipView, deadline: Duration) -> (Action, Outbox) {
         // First `Some` wins: declare, engage, use_island, sail; otherwise Hold.
-        todo!()
+        if let Some(memory) = &mut self.memory{
+            let option_status = memory.round_open(round, deadline, view);
+            match option_status{
+                None => return (Action::Hold, Outbox::new()) ,
+                _ => ()
+            }
+            let mut status = option_status.unwrap();
+
+
+        }
+
+        todo!("ORDER ACTIONS BY PRIORITY, check if status is exhaustive")
     }
     fn on_game_over(&mut self, _round: Round, _reason: EndReason, _outcome: Option<Outcome>) {}
 }
