@@ -1,4 +1,4 @@
 mod decision;
 mod diplomacy;
-mod pathfinding;
+pub(crate) mod pathfinding;
 mod tactics;
