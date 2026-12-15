@@ -1,8 +1,7 @@
 //! Lato Ship dei messaggi, costruito sopra `ShipChannelManager<T>`.
 
 use ::messages::harness_prelude::{
-    Action, AdmiraltyToShip, CommsOutcome, EndReason, ShipChannelManager, ShipMessageManager,
-    ShipToAdmiralty,
+    Action, AdmiraltyToShip, CommsOutcome, EndReason, ShipChannelManager, ShipMessageManager, ShipToAdmiralty,
 };
 use geometry::Map;
 use logging::{Dir, Fields, LogContext, Source, info, trace, warn};
@@ -10,7 +9,7 @@ use shared::{Round, ShipId, TurnToken};
 use std::time::Duration;
 use views::{Rejection, ShipView};
 
-use super::api::{Strategy, Decision, GameEnd, Outbox, ResolvedRound, WelcomeInfo};
+use super::api::{Decision, GameEnd, Outbox, ResolvedRound, Strategy, WelcomeInfo};
 
 /// Un messaggio dell'Admiralty, pronto per la logica della Ship.
 #[derive(Debug)]
@@ -93,7 +92,6 @@ fn rejection_name(rejection: &Rejection) -> &'static str {
     }
 }
 
-
 fn end_reason_name(reason: EndReason) -> &'static str {
     match reason {
         EndReason::Sunk => "sunk",
@@ -104,7 +102,7 @@ fn end_reason_name(reason: EndReason) -> &'static str {
 
 pub struct ShipLink<T: Map + Clone + PartialEq + Send> {
     channels: ShipChannelManager<T>,
-   
+
     ship: Option<ShipId>,
 }
 
@@ -112,10 +110,7 @@ impl<T: Map + Clone + PartialEq + Send> ShipLink<T> {
     /// Crea il link a partire dal manager consegnato a `ShipTrait::new`.
     #[must_use]
     pub fn new(channels: ShipChannelManager<T>) -> Self {
-        Self {
-            channels,
-            ship: None,
-        }
+        Self { channels, ship: None }
     }
 
     /// Registra un evento sul target `ship::<id>`, se l'identità è nota.
@@ -136,13 +131,7 @@ impl<T: Map + Clone + PartialEq + Send> ShipLink<T> {
 
     fn log_incoming(&self, incoming: &Incoming<T>) {
         match incoming {
-            Incoming::Welcome(_) => self.log(
-                Level::Info,
-                None,
-                Dir::Recv,
-                Fields::default(),
-                "Welcome received",
-            ),
+            Incoming::Welcome(_) => self.log(Level::Info, None, Dir::Recv, Fields::default(), "Welcome received"),
             Incoming::RoundOpen(open) => self.log(
                 Level::Trace,
                 Some(open.round),
@@ -251,15 +240,9 @@ impl<T: Map + Clone + PartialEq + Send> ShipLink<T> {
                 inbox,
                 rejected,
             }),
-            AdmiraltyToShip::GameOver {
-                round,
-                reason,
-                outcome,
-            } => Incoming::GameOver(GameEnd {
-                round,
-                reason,
-                outcome,
-            }),
+            AdmiraltyToShip::GameOver { round, reason, outcome } => {
+                Incoming::GameOver(GameEnd { round, reason, outcome })
+            }
         }
     }
 

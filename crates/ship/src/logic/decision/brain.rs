@@ -6,9 +6,6 @@
 // Temporary: remove once the bodies are written and `run` calls the brain.
 #![allow(dead_code, unused_variables, clippy::needless_pass_by_value)]
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Deref;
-use std::time::Duration;
 use clue::Clue;
 use geometry::{Cell, Map};
 use islandtrait::island::IslandResponse;
@@ -16,6 +13,9 @@ use messages::harness_prelude::{EndReason, Outcome};
 use messages::messages::info_types::{Action, Delivered};
 use messages::messages::message_types::AdmiraltyToShip;
 use shared::{IslandId, Params, Round, Seed, ShipId};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Deref;
+use std::time::Duration;
 use views::{Event, Rejection, ShipView};
 
 use crate::knowledge::islands::IslandChart;
@@ -37,7 +37,6 @@ struct OwnStatus {
     moored: bool,
     ally: Option<ShipId>,
 }
-
 
 /// What is remembered about one Island.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,12 +63,12 @@ struct Rival {
     /// It fired on this Ship in the last round.
     attacked_us: bool,
 }
-impl Rival{
-    pub fn new(params: Params) -> Self{
-        Rival{
+impl Rival {
+    pub fn new(params: Params) -> Self {
+        Rival {
             last_seen: None,
             hull: params.hull_strength,
-            attacked_us: false
+            attacked_us: false,
         }
     }
 }
@@ -83,7 +82,7 @@ enum Goal {
 }
 
 pub(crate) struct Brain<T: Map> {
-    memory: Option<Memory<T>>
+    memory: Option<Memory<T>>,
 }
 
 /// Everything the Ship remembers between rounds.
@@ -107,15 +106,11 @@ pub(crate) struct Memory<T: Map> {
 }
 
 impl<T: Map + Clone + PartialEq + Send> Memory<T> {
-
-    pub fn new(ship: ShipId, roster: Vec<ShipId>, params: Params, map: T, weather_seed: Seed) -> Self{
+    pub fn new(ship: ShipId, roster: Vec<ShipId>, params: Params, map: T, weather_seed: Seed) -> Self {
         let island_chart = IslandChart::new(&map);
-        let islands = island_chart
-            .ids()
-            .map(|id| (id, IslandStatus::Untried))
-            .collect();
+        let islands = island_chart.ids().map(|id| (id, IslandStatus::Untried)).collect();
 
-        Memory{
+        Memory {
             ship,
             params,
             map,
@@ -128,12 +123,12 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
                 .into_iter()
                 .filter(|&id| id != ship)
                 .map(|id| {
-                let rival = Rival {
-                    last_seen: None,
-                    hull: params.hull_strength,
-                    attacked_us: false,
-                };
-                (id, rival)
+                    let rival = Rival {
+                        last_seen: None,
+                        hull: params.hull_strength,
+                        attacked_us: false,
+                    };
+                    (id, rival)
                 })
                 .collect(),
             moored_at: None,
@@ -141,39 +136,49 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
             goal: None,
         }
     }
-    pub fn round_results(&mut self, round: Round, events: Vec<Event>, inbox: Vec<Delivered>, rejected: Option<Rejection>){
-        for i in &events{
-            match i{
+    pub fn round_results(
+        &mut self,
+        round: Round,
+        events: Vec<Event>,
+        inbox: Vec<Delivered>,
+        rejected: Option<Rejection>,
+    ) {
+        for i in &events {
+            match i {
                 Event::Fired { by, target } => {
-                    if *by == self.ship {()}
-                    else {
+                    if *by == self.ship {
+                        ()
+                    } else {
                         todo!("run away")
                     }
-                },
-                Event::Hit {target, hull_left} => {
+                }
+                Event::Hit { target, hull_left } => {
                     if *target == self.ship {
                         todo!("run away")
                     }
                     self.rivals.get_mut(target).unwrap().hull = *hull_left
-                },
-                Event::Inherited {from, clues} => todo!("flavio finisce il modulo"),
-                Event::Moored {island} => self.moored_at = Some(island.clone()),
-                Event::AllianceFormed {proposer, accepter} => {
-                    if *proposer == self.ship{
+                }
+                Event::Inherited { from, clues } => todo!("flavio finisce il modulo"),
+                Event::Moored { island } => self.moored_at = Some(island.clone()),
+                Event::AllianceFormed { proposer, accepter } => {
+                    if *proposer == self.ship {
                         todo!("Add ally")
-                    }else{()}
-                },
-                Event::AllianceBroken{by, with} => {
+                    } else {
+                        ()
+                    }
+                }
+                Event::AllianceBroken { by, with } => {
                     if *with == self.ship {
                         todo!("Remove ally")
-                    }else {()}
+                    } else {
+                        ()
+                    }
                 }
-                Event::Declared {ship, cell} => todo!("remove this cell from Certain and from Maybe"),
-                _ => ()
+                Event::Declared { ship, cell } => todo!("remove this cell from Certain and from Maybe"),
+                _ => (),
             }
         }
     }
-
 
     // ---------------------------------------------------------------- memory
 
@@ -261,8 +266,11 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
     }
 }
 
-impl<T> Strategy<T> for Brain<T> where T: Map + Clone + PartialEq + Send{
-    fn on_welcome(&mut self, ship: ShipId, roster: Vec<ShipId>, params: Params, map: T, weather_seed: Seed){
+impl<T> Strategy<T> for Brain<T>
+where
+    T: Map + Clone + PartialEq + Send,
+{
+    fn on_welcome(&mut self, ship: ShipId, roster: Vec<ShipId>, params: Params, map: T, weather_seed: Seed) {
         self.memory = Some(Memory::new(ship, roster, params, map, weather_seed));
     }
 
@@ -278,10 +286,5 @@ impl<T> Strategy<T> for Brain<T> where T: Map + Clone + PartialEq + Send{
         // First `Some` wins: declare, engage, use_island, sail; otherwise Hold.
         todo!()
     }
-    fn on_game_over(&mut self, _round: Round, _reason: EndReason, _outcome: Option<Outcome>) {
-
-    }
-
-
+    fn on_game_over(&mut self, _round: Round, _reason: EndReason, _outcome: Option<Outcome>) {}
 }
-
