@@ -15,11 +15,12 @@ use messages::messages::message_types::AdmiraltyToShip;
 use shared::{IslandId, Params, Round, Seed, ShipId, TurnToken};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
+use std::ptr::read_unaligned;
 use std::time::Duration;
 use views::{Event, Rejection, ShipStatus, ShipView};
 
 use crate::knowledge::islands::IslandChart;
-use crate::logic::pathfinding::pathfinding::Route;
+use crate::logic::pathfinding::pathfinding::{route_to_nearest, Route, State};
 use crate::logic::pathfinding::windtable::WindTable;
 use crate::messages::api;
 use crate::messages::api::{Outbox, Strategy};
@@ -216,16 +217,56 @@ where
     /// The best action for `round`. Returns `Action::Hold` if the Ship has sunk.
     fn decide(&mut self, round: Round, view: &ShipView, deadline: Duration) -> (Action, Outbox) {
         // First `Some` wins: declare, engage, use_island, sail; otherwise Hold.
+        let mut option_status = Option::None;
         if let Some(memory) = &mut self.memory{
             let option_status = memory.round_open(round, deadline, view);
             match option_status{
                 None => return (Action::Hold, Outbox::new()) ,
                 _ => ()
             }
-            let mut status = option_status.unwrap();
+        }
+        let mut status: OwnStatus = option_status.unwrap();
+        //todo!("declare")
+        if let Some(memory) = &mut self.memory{
+            if memory.moored_at && not_asked{
+
+            }
+            if !memory.moored_at && inside_moor_range{
+
+            }
+            if bombard or run
+            //todo!("flavio rocks")
+            //todo!("build blocked and goals use path to set horizon")
+            if route_to_nearest(
+                memory.map,
+                &memory.wind,
+                blocked,
+                memory.params.hull_strength.div_ceil(2),
+                State::new(status.position, round, status.hull),
+            ) {
+                Action::Move {to: }
+            }
+            match status.ally{
+                Some(ally) => {
+                    if ally attacked {
+                        
+                    }
+                },
+                None => {
+                    if allicance proposed {
+                        Action::AcceptAlliance;
+                    } else ()
+                }
+            }
+
+
+
+            Action::Hold
+
 
 
         }
+
 
         todo!("ORDER ACTIONS BY PRIORITY, check if status is exhaustive")
     }
