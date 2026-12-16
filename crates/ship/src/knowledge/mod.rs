@@ -1,5 +1,6 @@
 mod alliance;
-mod clues;
+pub(crate) mod blocked;
+pub(crate) mod clues;
 pub(crate) mod islands;
 mod own;
 mod rivals;
