@@ -1,8 +1,7 @@
 //! The Ship's side of the Ship <-> Admiralty channel: receive, log, submit.
 
 use ::messages::harness_prelude::{
-    Action, AdmiraltyToShip, CommsOutcome, EndReason, Letter, ShipChannelManager,
-    ShipMessageManager, ShipToAdmiralty,
+    Action, AdmiraltyToShip, CommsOutcome, EndReason, Letter, ShipChannelManager, ShipMessageManager, ShipToAdmiralty,
 };
 use geometry::Map;
 use logging::{Dir, Fields, LogContext, Loggable, ShipRound, Source, info, trace, warn};
@@ -17,7 +16,6 @@ const MAX_UNEXPECTED: u8 = 3;
 
 /// Minimum time kept back for channel latency and for sending the submission.
 const MIN_SAFETY_MARGIN: Duration = Duration::from_millis(10);
-/// Share of the deadline kept back as safety margin.
 const SAFETY_MARGIN_PERCENT: u32 = 10;
 
 /// Time the brain may really use: the deadline minus the safety margin.
@@ -184,10 +182,9 @@ impl Level {
 /// Game-level events (sinkings, alliances, declarations) are INFO, the rest TRACE.
 const fn event_level(event: &Event) -> Level {
     match event {
-        Event::Sunk { .. }
-        | Event::AllianceFormed { .. }
-        | Event::AllianceBroken { .. }
-        | Event::Declared { .. } => Level::Info,
+        Event::Sunk { .. } | Event::AllianceFormed { .. } | Event::AllianceBroken { .. } | Event::Declared { .. } => {
+            Level::Info
+        }
         _ => Level::Trace,
     }
 }
@@ -304,7 +301,7 @@ const fn end_reason_name(reason: EndReason) -> &'static str {
 pub struct ShipLink<T: Map + Clone + PartialEq + Send> {
     channels: ShipChannelManager<T>,
     /// Known only after `Welcome`; used to tag the logs.
-    pub (super) ship: Option<ShipId>,
+    pub(super) ship: Option<ShipId>,
 }
 
 impl<T: Map + Clone + PartialEq + Send> ShipLink<T> {
@@ -347,7 +344,7 @@ impl<T: Map + Clone + PartialEq + Send> ShipLink<T> {
         self.ship.map(|id| ShipRound::enter(id, round))
     }
 
-    pub (self) fn log_incoming(&self, incoming: &Incoming<T>) {
+    pub(self) fn log_incoming(&self, incoming: &Incoming<T>) {
         let round = incoming.round();
         self.log_message(incoming, round, Dir::Recv);
         match incoming {
@@ -449,7 +446,7 @@ impl<T: Map + Clone + PartialEq + Send> ShipLink<T> {
     }
 
     /// Sends the action and the letters for the round; never blocks.
-    pub (self) fn submit(&self, turn: Turn, action: Action, outbox: Outbox) -> Result<(), LinkError> {
+    pub(self) fn submit(&self, turn: Turn, action: Action, outbox: Outbox) -> Result<(), LinkError> {
         let round = turn.round;
         let letters = outbox.into_letters();
         let msg = ShipToAdmiralty::Submit {
@@ -469,9 +466,7 @@ impl<T: Map + Clone + PartialEq + Send> ShipLink<T> {
                 return Ok(());
             }
             CommsOutcome::Full => (LinkError::SubmitDropped, "Submit dropped: channel full"),
-            CommsOutcome::NonExistent => {
-                (LinkError::Disconnected, "Submit failed: Admiralty disconnected")
-            }
+            CommsOutcome::NonExistent => (LinkError::Disconnected, "Submit failed: Admiralty disconnected"),
             CommsOutcome::TimeOut => (LinkError::Unexpected, "Submit failed: unexpected outcome"),
         };
         self.log_warn(Some(round), Dir::Send, action_fields(&action), what);
@@ -547,14 +542,8 @@ mod tests {
 
     #[test]
     fn brain_budget_applies_percentage_and_minimum_margin() {
-        assert_eq!(
-            brain_budget(Duration::from_millis(1000)),
-            Duration::from_millis(900)
-        );
-        assert_eq!(
-            brain_budget(Duration::from_millis(50)),
-            Duration::from_millis(40)
-        );
+        assert_eq!(brain_budget(Duration::from_millis(1000)), Duration::from_millis(900));
+        assert_eq!(brain_budget(Duration::from_millis(50)), Duration::from_millis(40));
         assert_eq!(brain_budget(Duration::from_millis(5)), Duration::ZERO);
     }
 
@@ -600,16 +589,9 @@ mod tests {
 
         assert_eq!(open.round(), 2);
         assert_eq!(open.deadline(), Duration::from_millis(200));
-        assert_eq!(
-            open.hard_deadline() - open.received_at,
-            Duration::from_millis(200)
-        );
-        assert_eq!(
-            open.brain_deadline() - open.received_at,
-            Duration::from_millis(180)
-        );
+        assert_eq!(open.hard_deadline() - open.received_at, Duration::from_millis(200));
+        assert_eq!(open.brain_deadline() - open.received_at, Duration::from_millis(180));
     }
-    
 
     #[test]
     fn event_level_classifies_events_according_to_protocol() {
@@ -641,10 +623,7 @@ mod tests {
             }),
             Level::Info
         );
-        assert_eq!(
-            event_level(&Event::Missed { target: ShipId(2) }),
-            Level::Trace
-        );
+        assert_eq!(event_level(&Event::Missed { target: ShipId(2) }), Level::Trace);
     }
 
     #[test]
@@ -690,12 +669,7 @@ mod tests {
         ) {
         }
 
-        fn decide(
-            &mut self,
-            round: Round,
-            _view: &ShipView,
-            _deadline: Instant,
-        ) -> (Action, Outbox) {
+        fn decide(&mut self, round: Round, _view: &ShipView, _deadline: Instant) -> (Action, Outbox) {
             self.decided_rounds.borrow_mut().push(round);
             (self.action, Outbox::new())
         }

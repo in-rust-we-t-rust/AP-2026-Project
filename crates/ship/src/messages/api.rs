@@ -78,7 +78,7 @@ impl Outbox {
         self.letters.push(Letter { to, clues, text });
         Ok(())
     }
-    
+
     #[must_use]
     pub fn letters(&self) -> &[Letter] {
         &self.letters
@@ -115,11 +115,7 @@ mod tests {
         let mut outbox = Outbox::new();
         for (i, ship_id) in ShipId::ALL.iter().copied().take(MAX_LETTERS).enumerate() {
             let _ = i;
-            assert!(
-                outbox
-                    .push(ship_id, Vec::new(), "msg".to_string())
-                    .is_ok()
-            );
+            assert!(outbox.push(ship_id, Vec::new(), "msg".to_string()).is_ok());
         }
         assert_eq!(outbox.letters().len(), MAX_LETTERS);
         assert_eq!(
