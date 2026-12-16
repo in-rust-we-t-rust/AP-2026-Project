@@ -86,6 +86,13 @@ pub(crate) struct Brain<T: Map> {
     memory: Option<Memory<T>>,
 }
 
+impl<T: Map> Default for Brain<T> {
+    /// A brain that knows nothing yet: its memory is built on `Welcome`.
+    fn default() -> Self {
+        Self { memory: None }
+    }
+}
+
 /// Everything the Ship remembers between rounds.
 pub(crate) struct Memory<T: Map> {
     ship: ShipId,
