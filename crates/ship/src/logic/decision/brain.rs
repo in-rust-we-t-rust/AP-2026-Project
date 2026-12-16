@@ -16,7 +16,7 @@ use shared::{IslandId, Params, Round, Seed, ShipId, TurnToken};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::ptr::read_unaligned;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use views::{Event, Rejection, ShipStatus, ShipView};
 
 use crate::knowledge::islands::IslandChart;
@@ -184,7 +184,7 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
     // ---------------------------------------------------------------- memory
 
     /// Reads the view and updates rival sightings. `None` if the Ship has sunk.
-    fn round_open(&mut self, round: Round, deadline: Duration, view: &ShipView) -> Option<OwnStatus> {
+    fn round_open(&mut self, round: Round, deadline: Instant, view: &ShipView) -> Option<OwnStatus> {
         match &view.ship_status {
             ShipStatus::Sunk { sunk_round, full_strength_clues_at_sinking } => None,
             ShipStatus::Afloat { position, hull, moored, ally, owned_clues } =>
@@ -215,7 +215,7 @@ where
     }
 
     /// The best action for `round`. Returns `Action::Hold` if the Ship has sunk.
-    fn decide(&mut self, round: Round, view: &ShipView, deadline: Duration) -> (Action, Outbox) {
+    fn decide(&mut self, round: Round, view: &ShipView, deadline: std::time::Instant) -> (Action, Outbox) {
         // First `Some` wins: declare, engage, use_island, sail; otherwise Hold.
         let mut option_status = Option::None;
         if let Some(memory) = &mut self.memory{
@@ -253,7 +253,7 @@ where
                     }
                 },
                 None => {
-                    if allicance proposed {
+                    if alliance proposed {
                         Action::AcceptAlliance;
                     } else ()
                 }
