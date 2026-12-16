@@ -142,7 +142,7 @@ mod tests {
             outbox.push(ShipId(0), Vec::new(), too_long),
             Err(OutboxError::TextTooLong)
         );
-        assert!(outbox.letters().is_empty());
+        assert_eq!(outbox.letters(), []);
     }
 
     #[test]
@@ -167,8 +167,8 @@ mod tests {
 
     #[test]
     fn outbox_error_display_is_non_empty() {
-        assert!(!OutboxError::TooManyLetters.to_string().is_empty());
-        assert!(!OutboxError::TooManyClues.to_string().is_empty());
-        assert!(!OutboxError::TextTooLong.to_string().is_empty());
+        assert_ne!(OutboxError::TooManyLetters.to_string(), "");
+        assert_ne!(OutboxError::TooManyClues.to_string(), "");
+        assert_ne!(OutboxError::TextTooLong.to_string(), "");
     }
 }
