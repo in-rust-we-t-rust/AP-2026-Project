@@ -4,6 +4,7 @@ use super::*;
 use geometry::{DefaultMap, Terrain};
 use islandtrait::island::IslandResponse;
 use shared::IslandId;
+use std::collections::BTreeMap;
 use views::{EntityId, KeyedSource};
 
 const ME: ShipId = ShipId(0);
@@ -69,6 +70,13 @@ fn plain_book(map: &DefaultMap) -> ClueBook {
     ClueBook::new(map, [IslandId(0)])
 }
 
+fn betrayed_by(by: u8) -> Event {
+    Event::AllianceBroken {
+        by: ShipId(by),
+        with: ME,
+    }
+}
+
 fn fired_at_me(by: u8) -> Event {
     Event::Fired {
         by: ShipId(by),
@@ -76,8 +84,12 @@ fn fired_at_me(by: u8) -> Event {
     }
 }
 
+fn wind() -> WindTable {
+    WindTable::new(7, 200)
+}
+
 fn decide(d: &mut Diplomacy, map: &DefaultMap, round: Round, sight: &Sight, book: &ClueBook) -> Decision {
-    d.decide(map, round, sight, book)
+    d.decide(map, &wind(), round, sight, book)
 }
 
 // ---- alliances and letters -------------------------------------------------
@@ -171,21 +183,6 @@ fn letters_are_added_to_the_brain_outbox_until_it_is_full() {
 // ---- bombardment -------------------------------------------------------------
 
 #[test]
-fn retaliates_against_who_fired_at_us() {
-    let map = sea(&[]);
-    let mut d = diplo();
-    d.observe(1, &[fired_at_me(1)], &[], None);
-    let out = decide(
-        &mut d,
-        &map,
-        2,
-        &sight(None, &[(1, 1, 0), (2, 0, 1)]),
-        &plain_book(&map),
-    );
-    assert_eq!(out.action, Some(Action::Bombard { target: ShipId(1) }));
-}
-
-#[test]
 fn neutral_ship_is_left_alone_unless_aggressive() {
     let map = sea(&[]);
     let book = plain_book(&map);
@@ -247,18 +244,6 @@ fn never_bombards_the_ally() {
 }
 
 #[test]
-fn breaks_alliance_with_an_ally_that_fires_at_us() {
-    let map = sea(&[]);
-    let book = plain_book(&map);
-    let s = sight(Some(ShipId(1)), &[(1, 1, 0)]);
-    let mut d = diplo();
-    // The alliance existed before: no forgiveness for a fresh shot.
-    let _ = decide(&mut d, &map, 1, &s, &book);
-    d.observe(1, &[fired_at_me(1)], &[], None);
-    assert_eq!(decide(&mut d, &map, 2, &s, &book).action, Some(Action::BreakAlliance));
-}
-
-#[test]
 fn a_new_alliance_forgives_the_past() {
     let map = sea(&[]);
     let book = plain_book(&map);
@@ -274,7 +259,7 @@ fn at_the_edge_of_range_it_fires_only_at_a_ship_that_stayed_put() {
     let book = plain_book(&map);
     let s = sight(None, &[(1, 2, 0)]);
     let mut d = diplo();
-    d.observe(1, &[fired_at_me(1)], &[], None);
+    d.observe(1, &[betrayed_by(1)], &[], None);
     // Distance 2 = bombard range: it could step out of range before the shot.
     assert_eq!(decide(&mut d, &map, 1, &s, &book).action, None);
     // Same cell as last round: it is moored or cornered.
@@ -291,14 +276,14 @@ fn at_the_edge_of_range_it_fires_only_at_a_ship_that_stayed_put() {
 fn out_of_range_and_hidden_targets_are_ignored() {
     let map = sea(&[]);
     let mut d = diplo();
-    d.observe(1, &[fired_at_me(1)], &[], None);
+    d.observe(1, &[betrayed_by(1)], &[], None);
     let far = sight(None, &[(1, 3, 0)]);
     assert_eq!(decide(&mut d, &map, 1, &far, &plain_book(&map)).action, None);
 
     // Range 3, but a cliff sits between us and the target.
     let params = Params::default().with_bombard_range(3);
     let mut d = Diplomacy::new(ME, &params);
-    d.observe(1, &[fired_at_me(1)], &[], None);
+    d.observe(1, &[betrayed_by(1)], &[], None);
     let cliff = sea(&[cell(1, 0)]);
     let hidden = sight(None, &[(1, 2, 0)]);
     assert_eq!(decide(&mut d, &cliff, 1, &hidden, &plain_book(&cliff)).action, None);
@@ -332,8 +317,8 @@ fn an_old_hull_reading_is_not_trusted() {
     let map = sea(&[]);
     let mut d = diplo();
     let events = [
-        fired_at_me(1),
-        fired_at_me(2),
+        betrayed_by(1),
+        betrayed_by(2),
         Event::Hit {
             target: ShipId(2),
             hull_left: 1,
@@ -356,7 +341,7 @@ fn sunk_ships_are_not_targets() {
     let map = sea(&[]);
     let mut d = diplo();
     let events = [
-        fired_at_me(1),
+        betrayed_by(1),
         Event::Sunk {
             ship: ShipId(1),
             by: None,
@@ -373,7 +358,7 @@ fn target_has_sunk_rejection_stops_the_shots() {
     let book = plain_book(&map);
     let s = sight(None, &[(1, 1, 0)]);
     let mut d = diplo();
-    d.observe(1, &[fired_at_me(1)], &[], None);
+    d.observe(1, &[betrayed_by(1)], &[], None);
     assert!(decide(&mut d, &map, 2, &s, &book).action.is_some());
     d.observe(2, &[], &[], Some(Rejection::TargetHasSunk));
     assert_eq!(decide(&mut d, &map, 3, &s, &book).action, None);
@@ -414,7 +399,7 @@ fn sight_is_read_from_the_view() {
     let s = Sight::from_view(&view).expect("afloat");
     assert_eq!(s.hull, 2);
     assert_eq!(s.ally, Some(ShipId(4)));
-    assert_eq!(s.ships, vec![(ShipId(1), cell(1, 0))]);
+    assert_eq!(s.ships, BTreeMap::from([(ShipId(1), cell(1, 0))]));
 
     let sunk = ShipView {
         ship_position: Box::new(Positions([None; 6])),
@@ -597,10 +582,191 @@ fn alliances_are_off_by_default() {
 fn war_and_liars_work_with_alliances_off() {
     let map = sea(&[]);
     let mut d = Diplomacy::new(ME, &Params::default());
-    d.observe(1, &[fired_at_me(1)], &[], None);
+    d.observe(1, &[betrayed_by(1)], &[], None);
     let out = decide(&mut d, &map, 2, &sight(None, &[(1, 1, 0)]), &plain_book(&map));
     assert_eq!(out.action, Some(Action::Bombard { target: ShipId(1) }));
     let book = book_with_liars(&map, &[3]);
     let out = decide(&mut d, &map, 3, &sight(Some(ShipId(3)), &[]), &book);
     assert_eq!(out.action, Some(Action::BreakAlliance));
+}
+
+// ---- running away ------------------------------------------------------------
+
+/// The cell the Ship moved to, if it moved
+fn moved_to(action: Option<Action>) -> Option<Cell> {
+    match action {
+        Some(Action::Move { to }) => Some(to),
+        _ => None,
+    }
+}
+
+#[test]
+fn runs_away_from_who_fired_at_us() {
+    let map = sea(&[]);
+    let mut d = diplo();
+    d.observe(1, &[fired_at_me(1)], &[], None);
+    let out = decide(&mut d, &map, 2, &sight(None, &[(1, 1, 0)]), &plain_book(&map));
+    let to = moved_to(out.action).expect("it runs");
+    // Whatever course the wind shuts, the other two courses away from (1, 0) end 2 cells from it.
+    assert_eq!(to.distance(cell(1, 0)), 2);
+    assert!(cell(0, 0).neighbours().contains(&to));
+}
+
+#[test]
+fn runs_from_the_nearest_of_several_attackers() {
+    let map = sea(&[]);
+    let mut d = diplo();
+    d.observe(1, &[fired_at_me(1), fired_at_me(2)], &[], None);
+    let out = decide(
+        &mut d,
+        &map,
+        2,
+        &sight(None, &[(1, 1, 0), (2, 0, 2)]),
+        &plain_book(&map),
+    );
+    let to = moved_to(out.action).expect("it runs");
+    let nearest = |c: Cell| c.distance(cell(1, 0)).min(c.distance(cell(0, 2)));
+    assert!(nearest(to) >= nearest(cell(0, 0)));
+}
+
+#[test]
+fn never_runs_into_an_occupied_cell_or_land() {
+    let map = sea(&[cell(-1, 1)]);
+    let mut d = diplo();
+    d.observe(1, &[fired_at_me(1)], &[], None);
+    // The attacker is east; west is taken by a Ship and south-west is a cliff.
+    let s = sight(None, &[(1, 1, 0), (2, -1, 0)]);
+    let out = decide(&mut d, &map, 2, &s, &plain_book(&map));
+    let to = moved_to(out.action).expect("it runs");
+    assert_ne!(to, cell(-1, 0));
+    assert_ne!(to, cell(-1, 1));
+    assert_ne!(to, cell(1, 0));
+}
+
+#[test]
+fn holds_when_it_cannot_move_at_all() {
+    let cliffs: Vec<Cell> = cell(0, 0).neighbours().to_vec();
+    let map = sea(&cliffs);
+    let mut d = diplo();
+    d.observe(1, &[fired_at_me(1)], &[], None);
+    let out = decide(&mut d, &map, 2, &sight(None, &[(1, 2, 0)]), &plain_book(&map));
+    assert_eq!(out.action, Some(Action::Hold));
+}
+
+#[test]
+fn does_not_run_from_an_attacker_it_cannot_see() {
+    let map = sea(&[]);
+    let mut d = diplo();
+    d.observe(1, &[fired_at_me(4)], &[], None);
+    let out = decide(&mut d, &map, 2, &sight(None, &[(1, 1, 0)]), &plain_book(&map));
+    assert_eq!(out.action, None);
+}
+
+#[test]
+fn does_not_run_without_an_attack() {
+    let map = sea(&[]);
+    let mut d = diplo();
+    d.observe(1, &[betrayed_by(1)], &[], None);
+    let out = decide(&mut d, &map, 2, &sight(None, &[(1, 1, 0)]), &plain_book(&map));
+    assert_eq!(out.action, Some(Action::Bombard { target: ShipId(1) }));
+}
+
+#[test]
+fn a_finishing_shot_beats_running() {
+    let map = sea(&[]);
+    let mut d = diplo();
+    let hit = Event::Hit {
+        target: ShipId(1),
+        hull_left: 1,
+    };
+    d.observe(1, &[fired_at_me(1), hit], &[], None);
+    let out = decide(&mut d, &map, 2, &sight(None, &[(1, 1, 0)]), &plain_book(&map));
+    assert_eq!(out.action, Some(Action::Bombard { target: ShipId(1) }));
+}
+
+#[test]
+fn an_aggressive_ship_stays_and_fights() {
+    let map = sea(&[]);
+    let mut d = diplo();
+    d.set_posture(Posture::Aggressive);
+    d.observe(1, &[fired_at_me(1)], &[], None);
+    let out = decide(&mut d, &map, 2, &sight(None, &[(1, 1, 0)]), &plain_book(&map));
+    assert_eq!(out.action, Some(Action::Bombard { target: ShipId(1) }));
+}
+
+#[test]
+fn runs_again_when_the_attacker_comes_back_into_sight() {
+    let map = sea(&[]);
+    let book = plain_book(&map);
+    let mut d = diplo();
+    d.observe(1, &[fired_at_me(1)], &[], None);
+    assert_eq!(decide(&mut d, &map, 2, &sight(None, &[]), &book).action, None);
+    assert!(moved_to(decide(&mut d, &map, 30, &sight(None, &[(1, 2, 0)]), &book).action).is_some());
+}
+
+#[test]
+fn never_shoots_back_at_an_attacker_it_can_run_from() {
+    let map = sea(&[]);
+    let mut d = diplo();
+    d.observe(1, &[fired_at_me(1)], &[], None);
+    let out = decide(&mut d, &map, 2, &sight(None, &[(1, 1, 0)]), &plain_book(&map));
+    assert!(matches!(out.action, Some(Action::Move { .. })));
+}
+
+#[test]
+fn breaks_alliance_at_once_with_an_ally_that_fires_at_us() {
+    let map = sea(&[]);
+    let book = plain_book(&map);
+    let s = sight(Some(ShipId(1)), &[(1, 1, 0)]);
+    let mut d = diplo();
+    // The alliance existed before: no forgiveness for a fresh shot.
+    let _ = decide(&mut d, &map, 1, &s, &book);
+    d.observe(1, &[fired_at_me(1)], &[], None);
+    assert_eq!(decide(&mut d, &map, 2, &s, &book).action, Some(Action::BreakAlliance));
+    // Alliance over: now it is an attacker like any other.
+    let out = decide(&mut d, &map, 3, &sight(None, &[(1, 1, 0)]), &book);
+    assert!(moved_to(out.action).is_some());
+}
+
+#[test]
+fn keeps_running_as_long_as_the_attacker_is_in_bombard_range() {
+    let map = sea(&[]);
+    let book = plain_book(&map);
+    let s = sight(None, &[(1, 2, 0)]);
+    let mut d = diplo();
+    d.observe(1, &[fired_at_me(1)], &[], None);
+    for round in [2, 5, 40, 150] {
+        assert!(moved_to(decide(&mut d, &map, round, &s, &book).action).is_some());
+    }
+}
+
+#[test]
+fn stops_running_once_the_attacker_is_out_of_range() {
+    let map = sea(&[]);
+    let book = plain_book(&map);
+    let mut d = diplo();
+    d.observe(1, &[fired_at_me(1)], &[], None);
+    // At range 2 it runs, at 3 it cannot hit us any more.
+    assert!(moved_to(decide(&mut d, &map, 2, &sight(None, &[(1, 2, 0)]), &book).action).is_some());
+    assert_eq!(decide(&mut d, &map, 3, &sight(None, &[(1, 3, 0)]), &book).action, None);
+}
+
+#[test]
+fn stops_running_when_the_attacker_is_out_of_sight() {
+    let map = sea(&[]);
+    let book = plain_book(&map);
+    let mut d = diplo();
+    d.observe(1, &[fired_at_me(1)], &[], None);
+    assert!(moved_to(decide(&mut d, &map, 2, &sight(None, &[(1, 1, 0)]), &book).action).is_some());
+    assert_eq!(decide(&mut d, &map, 3, &sight(None, &[]), &book).action, None);
+}
+
+#[test]
+fn runs_from_the_attacker_in_range_and_ignores_the_one_far_away() {
+    let map = sea(&[]);
+    let mut d = diplo();
+    d.observe(1, &[fired_at_me(1), fired_at_me(2)], &[], None);
+    let s = sight(None, &[(1, 1, 0), (2, -4, 0)]);
+    let to = moved_to(decide(&mut d, &map, 2, &s, &plain_book(&map)).action).expect("it runs");
+    assert_eq!(to.distance(cell(1, 0)), 2);
 }

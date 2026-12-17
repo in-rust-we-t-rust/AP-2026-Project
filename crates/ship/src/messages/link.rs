@@ -1,10 +1,10 @@
 //! The Ship's side of the Ship <-> Admiralty channel: receive, log, submit.
 
 use ::messages::harness_prelude::{
-    Action, AdmiraltyToShip, CommsOutcome, EndReason, Letter, ShipChannelManager, ShipMessageManager, ShipToAdmiralty,
+    Action, AdmiraltyToShip, CommsOutcome, EndReason, ShipChannelManager, ShipMessageManager, ShipToAdmiralty,
 };
 use geometry::Map;
-use logging::{Dir, Fields, LogContext, Loggable, ShipRound, Source, info, trace, warn};
+use logging::{Dir, Fields, LogContext, ShipRound, Source, info, trace, warn};
 use shared::{Round, ShipId, TurnToken};
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -24,7 +24,7 @@ fn brain_budget(deadline: Duration) -> Duration {
     deadline.saturating_sub(margin)
 }
 
-/// message from the Admiralty
+/// A message from the Admiralty
 enum Incoming<T: Map + Clone + PartialEq + Send> {
     Welcome(WelcomeInfo<T>),
     RoundOpen(OpenRound),
@@ -40,79 +40,6 @@ impl<T: Map + Clone + PartialEq + Send> Incoming<T> {
             Self::RoundResult(result) => Some(result.round),
             Self::GameOver(end) => Some(end.round),
         }
-    }
-}
-
-impl<T: Map + Clone + PartialEq + Send> fmt::Debug for Incoming<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Welcome(w) => f
-                .debug_struct("Welcome")
-                .field("ship", &w.ship)
-                .field("roster", &w.roster)
-                .field("params", &w.params)
-                .finish_non_exhaustive(),
-            Self::RoundOpen(o) => f
-                .debug_struct("RoundOpen")
-                .field("round", &o.round())
-                .field("deadline_ms", &o.deadline_ms)
-                .field("view", &o.view)
-                .finish_non_exhaustive(),
-            Self::RoundResult(r) => f.debug_tuple("RoundResult").field(r).finish(),
-            Self::GameOver(e) => f.debug_tuple("GameOver").field(e).finish(),
-        }
-    }
-}
-
-impl<T: Map + Clone + PartialEq + Send> Loggable for Incoming<T> {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::Welcome(_) => "Welcome",
-            Self::RoundOpen(_) => "RoundOpen",
-            Self::RoundResult(_) => "RoundResult",
-            Self::GameOver(_) => "GameOver",
-        }
-    }
-
-    fn fields(&self) -> Fields {
-        match self {
-            Self::RoundResult(r) => Fields {
-                rejection: r.rejected.map(rejection_name),
-                ..Fields::default()
-            },
-            Self::GameOver(e) => Fields {
-                reason: Some(end_reason_name(e.reason)),
-                ..Fields::default()
-            },
-            Self::Welcome(_) | Self::RoundOpen(_) => Fields::default(),
-        }
-    }
-}
-
-/// What the Ship sent
-struct SubmitLog<'a> {
-    round: Round,
-    action: &'a Action,
-    letters: &'a [Letter],
-}
-
-impl fmt::Debug for SubmitLog<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Submit")
-            .field("round", &self.round)
-            .field("action", self.action)
-            .field("outbox", &self.letters)
-            .finish()
-    }
-}
-
-impl Loggable for SubmitLog<'_> {
-    fn kind(&self) -> &'static str {
-        "Submit"
-    }
-
-    fn fields(&self) -> Fields {
-        action_fields(self.action)
     }
 }
 
@@ -134,6 +61,7 @@ impl OpenRound {
     }
 
     /// Past this instant the Admiralty has already played Hold.
+    /// It counts from when it sent the message, so the real limit can be earlier.
     fn hard_deadline(&self) -> Instant {
         self.received_at + self.deadline()
     }
@@ -332,16 +260,16 @@ impl<T: Map + Clone + PartialEq + Send> ShipLink<T> {
         self.log(Level::Warn, round, dir, fields, what);
     }
 
-    /// A protocol message, written at DEBUG by `Loggable::log`.
-    fn log_message(&self, message: &impl Loggable, round: Option<Round>, dir: Dir) {
-        if let Some(ctx) = self.context(round, dir) {
-            message.log(ctx);
-        }
+    /// The logging span of `round`, so that the logs written by the Strategy carry the round
+    /// number while it is entered. `None` before `Welcome`, when the Ship's id is not known yet.
+    fn round_span(&self, round: Round) -> Option<ShipRound> {
+        self.ship.map(|id| ShipRound::new(id, round))
     }
 
-    pub(self) fn log_incoming(&self, incoming: &Incoming<T>) {
+    /// The channel manager already logs every message at DEBUG: only what it does not know is
+    /// logged here.
+    fn log_incoming(&self, incoming: &Incoming<T>) {
         let round = incoming.round();
-        self.log_message(incoming, round, Dir::Recv);
         match incoming {
             Incoming::RoundResult(result) => {
                 if let Some(rejection) = result.rejected {
@@ -376,10 +304,8 @@ impl<T: Map + Clone + PartialEq + Send> ShipLink<T> {
     fn recv(&mut self) -> Result<Incoming<T>, LinkError> {
         let msg = match self.channels.receive_from_admiralty() {
             CommsOutcome::Success(Some(msg)) => msg,
-            CommsOutcome::NonExistent => {
-                self.log_warn(None, Dir::Recv, Fields::default(), "Admiralty disconnected");
-                return Err(LinkError::Disconnected);
-            }
+            // The channel manager already logs the disconnection at WARN.
+            CommsOutcome::NonExistent => return Err(LinkError::Disconnected),
             CommsOutcome::Success(None) | CommsOutcome::Full | CommsOutcome::TimeOut => {
                 self.log_warn(None, Dir::Recv, Fields::default(), "unexpected receive outcome");
                 return Err(LinkError::Unexpected);
@@ -441,37 +367,26 @@ impl<T: Map + Clone + PartialEq + Send> ShipLink<T> {
     }
 
     /// Sends the action and the letters for the round; never blocks.
-    pub(self) fn submit(&self, turn: Turn, action: Action, outbox: Outbox) -> Result<(), LinkError> {
+    fn submit(&self, turn: Turn, action: Action, outbox: Outbox) -> Result<(), LinkError> {
         let round = turn.round;
-        let letters = outbox.into_letters();
         let msg = ShipToAdmiralty::Submit {
             round,
             token: turn.token,
             action,
-            outbox: letters.clone(),
+            outbox: outbox.into_letters(),
         };
-        let (err, what) = match self.channels.send_to_admiralty(msg) {
-            CommsOutcome::Success(_) => {
-                let sent = SubmitLog {
-                    round,
-                    action: &action,
-                    letters: &letters,
-                };
-                self.log_message(&sent, Some(round), Dir::Send);
-                return Ok(());
+        // The channel manager already logs the Submit, and a full or disconnected channel at WARN.
+        match self.channels.send_to_admiralty(msg) {
+            CommsOutcome::Success(_) => Ok(()),
+            CommsOutcome::Full => Err(LinkError::SubmitDropped),
+            CommsOutcome::NonExistent => Err(LinkError::Disconnected),
+            CommsOutcome::TimeOut => {
+                let what = "Submit failed: unexpected outcome";
+                self.log_warn(Some(round), Dir::Send, action_fields(&action), what);
+                Err(LinkError::Unexpected)
             }
-            CommsOutcome::Full => (LinkError::SubmitDropped, "Submit dropped: channel full"),
-            CommsOutcome::NonExistent => (LinkError::Disconnected, "Submit failed: Admiralty disconnected"),
-            CommsOutcome::TimeOut => (LinkError::Unexpected, "Submit failed: unexpected outcome"),
-        };
-        self.log_warn(Some(round), Dir::Send, action_fields(&action), what);
-        Err(err)
+        }
     }
-}
-
-/// Makes the logs written by the Strategy carry the round number.
-fn enter_round(ship: Option<ShipId>, round: Round) -> Option<impl Sized> {
-    ship.map(|id| ShipRound::new(id, round).enter())
 }
 
 /// Main loop of the Ship
@@ -480,7 +395,7 @@ where
     T: Map + Clone + PartialEq + Send,
     B: Strategy<T>,
 {
-    // Consecutive odd receive outcomes
+    // Consecutive odd receive outcomes. The channel manager does not produce them today
     let mut unexpected: u8 = 0;
     loop {
         let incoming = match link.recv() {
@@ -499,12 +414,14 @@ where
                 brain.on_welcome(i.ship, i.roster, i.params, i.map, i.weather_seed);
             }
             Incoming::RoundResult(r) => {
-                let _scope = enter_round(link.ship, r.round);
+                let span = link.round_span(r.round);
+                let _entered = span.as_ref().map(ShipRound::enter);
                 brain.on_result(r.round, r.events, r.inbox, r.rejected);
             }
             Incoming::RoundOpen(open) => {
                 let round = open.round();
-                let _scope = enter_round(link.ship, round);
+                let span = link.round_span(round);
+                let _entered = span.as_ref().map(ShipRound::enter);
                 let (action, outbox) = brain.decide(round, &open.view, open.brain_deadline());
                 if Instant::now() > open.hard_deadline() {
                     // Too late: the Admiralty already played Hold for this round.
@@ -527,7 +444,8 @@ where
                 }
             }
             Incoming::GameOver(e) => {
-                let _scope = enter_round(link.ship, e.round);
+                let span = link.round_span(e.round);
+                let _entered = span.as_ref().map(ShipRound::enter);
                 brain.on_game_over(e.round, e.reason, e.outcome);
                 return;
             }
@@ -538,7 +456,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
 
     #[test]
     fn brain_budget_applies_percentage_and_minimum_margin() {
@@ -641,46 +558,5 @@ mod tests {
         assert_eq!(rejection_name(Rejection::CellOccupied), "cell_occupied");
         assert_eq!(rejection_name(Rejection::RoundError), "round_error");
         assert_eq!(end_reason_name(EndReason::RoundCap), "round_cap");
-    }
-
-    struct MockStrategy {
-        decided_rounds: RefCell<Vec<Round>>,
-        ended_reasons: RefCell<Vec<EndReason>>,
-        action: Action,
-    }
-
-    impl<T: Map + Clone + PartialEq + Send> Strategy<T> for MockStrategy {
-        fn on_welcome(
-            &mut self,
-            _ship: ShipId,
-            _roster: Vec<ShipId>,
-            _params: shared::Params,
-            _map: T,
-            _weather_seed: shared::Seed,
-        ) {
-        }
-
-        fn on_result(
-            &mut self,
-            _round: Round,
-            _events: Vec<Event>,
-            _inbox: Vec<::messages::harness_prelude::Delivered>,
-            _rejected: Option<Rejection>,
-        ) {
-        }
-
-        fn decide(&mut self, round: Round, _view: &ShipView, _deadline: Instant) -> (Action, Outbox) {
-            self.decided_rounds.borrow_mut().push(round);
-            (self.action, Outbox::new())
-        }
-
-        fn on_game_over(
-            &mut self,
-            _round: Round,
-            reason: EndReason,
-            _outcome: Option<::messages::harness_prelude::Outcome>,
-        ) {
-            self.ended_reasons.borrow_mut().push(reason);
-        }
     }
 }
