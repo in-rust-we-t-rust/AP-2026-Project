@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use views::{Event, Rejection, ShipStatus, ShipView};
 
 use crate::knowledge::clues::ClueBook;
-use crate::logic::pathfinding::pathfinding::{State, successors};
+use crate::logic::pathfinding::search::{State, successors};
 use crate::logic::pathfinding::windtable::WindTable;
 use crate::messages::api::{MAX_CHARS_PER_LETTER, MAX_CLUES_PER_LETTER, MAX_LETTERS, Outbox};
 
