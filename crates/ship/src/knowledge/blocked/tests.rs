@@ -51,6 +51,46 @@ fn view(others: &[(u8, Option<Cell>)]) -> ShipView {
 }
 
 #[test]
+fn alone_no_other_ship_is_seen() {
+    assert_eq!(other_ships(&view(&[]), ME), BTreeMap::new());
+}
+
+#[test]
+fn every_visible_ship_comes_with_its_cell() {
+    let view = view(&[(1, Some(cell(1, 0))), (2, Some(cell(-2, 3)))]);
+    let expected = BTreeMap::from([(ShipId(1), cell(1, 0)), (ShipId(2), cell(-2, 3))]);
+    assert_eq!(other_ships(&view, ME), expected);
+}
+
+#[test]
+fn other_ships_never_include_me() {
+    let view = view(&[(1, Some(cell(1, 0)))]);
+    assert!(!other_ships(&view, ME).contains_key(&ME));
+}
+
+#[test]
+fn ships_out_of_sight_are_left_out() {
+    let view = view(&[(1, None), (2, Some(cell(0, 1))), (3, None)]);
+    assert_eq!(other_ships(&view, ME), BTreeMap::from([(ShipId(2), cell(0, 1))]));
+}
+
+#[test]
+fn other_ships_depend_on_who_is_asking() {
+    let view = view(&[(1, Some(cell(1, 0)))]);
+    assert_eq!(other_ships(&view, ShipId(1)), BTreeMap::from([(ME, cell(0, 0))]));
+}
+
+#[test]
+fn occupied_cells_are_the_cells_of_the_other_ships() {
+    let view = view(&[(1, Some(cell(1, 0))), (2, None), (3, Some(cell(2, -1)))]);
+    let mut cells = BTreeSet::new();
+    for cell in other_ships(&view, ME).values() {
+        cells.insert(*cell);
+    }
+    assert_eq!(occupied_cells(&view, ME), cells);
+}
+
+#[test]
 fn alone_nothing_is_blocked() {
     assert_eq!(occupied_cells(&view(&[]), ME), BTreeSet::new());
 }

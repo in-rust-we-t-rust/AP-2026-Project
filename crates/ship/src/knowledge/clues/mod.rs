@@ -1,10 +1,7 @@
 //! What the Ship knows about the Treasure's cell.
-//!
 //! [`ClueBook`] collects every Clue the Ship hears about and narrows the sea to the cells where
 //! the Treasure can still be. It keeps two kinds of Clue apart:
-//!
-//! - Island Clues are always true (possibly weakened, which is still true). Their
-//!   intersection is [`ClueBook::certain`]: the Treasure is guaranteed to be in it.
+//! - Island Clues are always true. Their intersection is [`ClueBook::certain`]: the Treasure is guaranteed to be in it.
 //! - Rumours come from other Ships, by letter or inherited from a sunk Ship, and may be
 //!   forged. They never shrink [`ClueBook::certain`]; they only narrow [`ClueBook::likely`].
 //!   A rumour that no certain cell satisfies is proven false, and its sender is a liar.
@@ -51,7 +48,6 @@ pub struct IslandClue {
 }
 
 /// Everything the Ship knows about where the Treasure is.
-///
 /// Guarantees, as long as every Island Clue passed to [`ClueBook::record_island`] really came
 /// from an Island and every cell passed to [`ClueBook::record_wrong_declaration`] really was
 /// declared wrongly:
@@ -60,7 +56,7 @@ pub struct IslandClue {
 /// - a Ship is listed in [`ClueBook::liars`] only if it sent a Clue that is provably false;
 /// - [`ClueBook::likely`] is a subset of [`ClueBook::certain`] and is never empty unless
 ///   [`ClueBook::certain`] is;
-/// - the result depends only on the map and on the order of the calls (deterministic).
+/// - the result depends only on the map and on the order of the calls.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ClueBook {
     /// Every Island on the map.
@@ -79,9 +75,7 @@ impl ClueBook {
     /// An empty book for `map`: no Clues yet, so [`ClueBook::certain`] holds every cell where the
     /// rules allow the Treasure to lie (see [`may_hold_treasure`]). `islands` are the Islands of
     /// the map, usually `IslandChart::new(map).ids()`; duplicates are ignored.
-    ///
     /// # Panics
-    ///
     /// Panics if `map.radius()` exceeds `i32::MAX / 2`, as the [`Map`] methods do. Never
     /// happens for a map that honours the [`Map`] contract.
     #[must_use]
@@ -104,13 +98,10 @@ impl ClueBook {
     }
 
     /// Records what `island` answered to this Ship.
-    ///
     /// - `Respond(clue)`: `clue` is true, so [`ClueBook::certain`] keeps only the cells where it
     ///   holds. It becomes the Island's stored Clue unless the stored one is tighter.
     /// - `NothingMore`: the stored Clue of `island` is its full-strength Clue.
     /// - Any other answer (`Wait`, `Refused`, ...) teaches nothing about the Treasure.
-    ///
-    /// An `island` that is not on the map is still recorded.
     pub fn record_island(&mut self, island: IslandId, answer: &IslandResponse) {
         match answer {
             IslandResponse::Respond(clue) => self.add_island_clue(island, *clue),
@@ -124,14 +115,12 @@ impl ClueBook {
     }
 
     /// Records the Clues of a letter that `from` sent in `round`, as rumours.
-    ///
     /// If one of them is provably false, `from` becomes a liar.
     pub fn record_letter(&mut self, from: ShipId, round: Round, clues: impl IntoIterator<Item = Clue>) {
         self.add_rumours(Source::Letter(from), round, clues);
     }
 
     /// Records the Clues inherited in `round` from the sunk Ship `from`, as rumours.
-    ///
     /// They are never trusted: the victim may have held forged Clues. A false one does not make
     /// `from` a liar.
     pub fn record_inherited(&mut self, from: ShipId, round: Round, clues: impl IntoIterator<Item = Clue>) {
@@ -140,14 +129,6 @@ impl ClueBook {
 
     /// Records that a Ship declared `cell` and the game went on: the declaration was wrong, so
     /// the Treasure is not in `cell`, and `cell` leaves [`ClueBook::certain`].
-    ///
-    /// Call it only for a declaration that did not end the game (an `Event::Declared` in a
-    /// round result that is not followed by `GameOver`): a correct declaration ends the game, so
-    /// every declaration seen while the game goes on was wrong. Called for a correct one, it
-    /// would remove the Treasure's cell and break the guarantees of [`ClueBook`].
-    ///
-    /// A `cell` that is not in [`ClueBook::certain`] changes nothing. With a smaller
-    /// [`ClueBook::certain`], rumours already received may now be proven false.
     pub fn record_wrong_declaration(&mut self, cell: Cell) {
         if self.certain.remove(&cell) {
             self.find_liars();
@@ -155,7 +136,6 @@ impl ClueBook {
     }
 
     /// Cells that satisfy every Island Clue and where the rules allow the Treasure to lie.
-    ///
     /// The Treasure's cell is always in this set.
     #[must_use]
     pub fn certain(&self) -> &BTreeSet<Cell> {
@@ -172,7 +152,6 @@ impl ClueBook {
     }
 
     /// [`ClueBook::certain`] narrowed further by the rumours of Ships not known to be liars.
-    ///
     /// Rumours are applied in arrival order; one that would leave no cell is skipped, so the
     /// result is empty only if [`ClueBook::certain`] is. Unlike [`ClueBook::certain`], it may
     /// exclude the Treasure's cell if a rumour is false but not yet proven so.
@@ -202,7 +181,6 @@ impl ClueBook {
     }
 
     /// Whether `clue` could be true given the Island Clues: `false` means it is provably false.
-    ///
     /// Also `false` for every Clue if [`ClueBook::certain`] is empty.
     #[must_use]
     pub fn could_be_true(&self, clue: Clue) -> bool {
@@ -251,9 +229,7 @@ impl ClueBook {
         to_visit
     }
 
-    /// How many Islands are known to have given their full-strength Clue (they answered
-    /// `NothingMore` after their last Clue).
-    ///
+    /// How many Islands are known to have given their full-strength Clue.
     /// A lower bound of what ranks Ships when nobody wins: the ranking counts every held Clue
     /// equal to one the Chart issued, also one received by letter or inherited, or one received
     /// at full strength from an Island that was never asked again. The book cannot recognise
