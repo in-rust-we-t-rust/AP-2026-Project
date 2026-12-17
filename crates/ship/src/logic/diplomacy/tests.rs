@@ -575,7 +575,7 @@ fn alliances_are_off_by_default() {
     d.observe(1, &[], &[hello_from(2), tagged], None);
     let out = decide(&mut d, &map, 2, &s, &book);
     assert_eq!(out.action, None);
-    assert!(out.outbox.letters().is_empty());
+    assert_eq!(out.outbox.letters().len(), 0);
 }
 
 #[test]
