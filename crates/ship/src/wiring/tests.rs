@@ -121,7 +121,6 @@ fn run_returns_on_game_over() {
 }
 
 #[test]
-#[ignore = "enable once `Brain::decide` is written: today it ends in `todo!()`"]
 fn every_round_gets_one_submission_with_its_token() {
     let (admiralty, handle) = launch();
     admiralty.tx.send(welcome()).unwrap();
