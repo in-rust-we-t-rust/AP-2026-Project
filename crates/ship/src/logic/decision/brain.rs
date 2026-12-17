@@ -178,11 +178,7 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
         self.fired_on = false;
         for i in &events {
             match i {
-                Event::Fired { by, target } => {
-                    if *target == self.ship {
-                        self.fired_on = true;
-                    }
-                }
+                Event::Fired { target, .. } if *target == self.ship => self.fired_on = true,
                 Event::Hit { target, hull_left } => {
                     if *target == self.ship {
                         self.fired_on = true;

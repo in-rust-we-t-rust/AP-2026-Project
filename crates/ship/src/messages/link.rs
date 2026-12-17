@@ -459,7 +459,7 @@ mod tests {
 
     #[test]
     fn brain_budget_applies_percentage_and_minimum_margin() {
-        assert_eq!(brain_budget(Duration::from_millis(1000)), Duration::from_millis(900));
+        assert_eq!(brain_budget(Duration::from_secs(1)), Duration::from_millis(900));
         assert_eq!(brain_budget(Duration::from_millis(50)), Duration::from_millis(40));
         assert_eq!(brain_budget(Duration::from_millis(5)), Duration::ZERO);
     }
