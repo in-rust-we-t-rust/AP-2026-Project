@@ -1,4 +1,6 @@
-mod decision;
+pub(crate) mod decision;
+pub(crate) mod declare;
 mod diplomacy;
-mod pathfinding;
+pub(crate) mod mooring;
+pub(crate) mod pathfinding;
 mod tactics;

@@ -177,7 +177,7 @@ fn standing_on_a_goal_gives_an_empty_route_even_past_the_horizon() {
     let start = State::new(ORIGIN, 10, 3);
     let route = route_to_nearest(&open_sea(3), &wind(), &none(), 2, start, &[ORIGIN], 0).unwrap();
     assert_eq!((route.goal, route.arrival, route.hull_left), (ORIGIN, 10, 3));
-    assert!(route.moves.is_empty());
+    assert_eq!(route.moves, Vec::new());
 }
 
 #[test]
