@@ -27,8 +27,6 @@ use std::string::ToString;
 use std::time::Instant;
 use views::{Event, Rejection, ShipStatus, ShipView};
 
-/// Declare on a candidate when at most this many remain.
-const DECLARE_LIMIT: usize = 2;
 /// Rounds a rock must save to be worth entering.
 const ROCK_SAVING: Round = 20; //todo!()
 
@@ -126,6 +124,10 @@ pub(crate) struct Memory<T: Map> {
     last_action: Action,
     fired_on: bool,
     plan: Option<Plan>,
+    /// Alliances, aggressors, liars and who to fire at: kept for the whole game.
+    diplomacy: Diplomacy,
+    /// The Island this Ship left last, so the sail step does not go straight back to it.
+    last_left: Option<IslandId>,
 }
 
 impl<T: Map + Clone + PartialEq + Send> Memory<T> {
@@ -157,6 +159,8 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
             plan: None,
             fired_on: false,
             berths: Berths::new(),
+            diplomacy: Diplomacy::new(ship, &params),
+            last_left: None,
         }
     }
     pub fn round_results(
@@ -182,11 +186,14 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
                 Event::Hit { target, hull_left } => {
                     if *target == self.ship {
                         self.fired_on = true;
-                    } else {
-                        self.rivals.get_mut(target).unwrap().hull = *hull_left;
+                    } else if let Some(rival) = self.rivals.get_mut(target) {
+                        rival.hull = *hull_left;
                     }
                 }
-                Event::Moored { island } => self.berths.record_moored(*island),
+                Event::Moored { island } => {
+                    self.berths.record_moored(*island);
+                    self.last_left = None;
+                }
                 Event::Answered { island, answer } => {
                     self.book.record_island(*island, answer);
                     self.berths.record_answer(*island, round, answer);
@@ -209,6 +216,7 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
                          }*/
             }
         }
+        self.diplomacy.observe(round, &events, &inbox, rejected);
     }
 
     // ---------------------------------------------------------------- memory
@@ -229,11 +237,11 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
             } => {
                 if !moored {
                     self.berths.record_left();
-                    for (ship, seen) in view.ship_position.iter() {
-                        if let Some(cell) = seen {
-                            if let Some(rival) = self.rivals.get_mut(&ship) {
-                                rival.last_seen = Some((*cell, round));
-                            }
+                }
+                for (ship, seen) in view.ship_position.iter() {
+                    if let Some(cell) = seen {
+                        if let Some(rival) = self.rivals.get_mut(&ship) {
+                            rival.last_seen = Some((*cell, round));
                         }
                     }
                 }
@@ -285,12 +293,12 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
         }
     }
 
-    fn create_outbox(&self) -> Outbox {
-        let mut res = Outbox::new();
-        for (i, j) in &self.rivals {
-            if res.letters().len() <= 3 {
-                res.push(*i, Vec::new(), "ciao".to_string())
-                    .expect("TODO: panic message");
+    /// `letters` (diplomacy's), then a greeting to each rival while there is room.
+    fn create_outbox(&self, letters: Outbox) -> Outbox {
+        let mut res = letters;
+        for i in self.rivals.keys() {
+            if res.push(*i, Vec::new(), "ciao".to_string()).is_err() {
+                break;
             }
         }
         res
@@ -395,8 +403,40 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
         }
         false
     }
+    /// The Islands worth sailing to: those that still have a Clue to give, except the one this
+    /// Ship just left. Islands that refused it come only when no other is left, and the one just
+    /// left only when it is the last.
+    fn islands_to_sail_to(&self) -> Vec<IslandId> {
+        let to_visit = self.book.islands_to_visit();
+        let mut fresh = Vec::new();
+        let mut refused = Vec::new();
+        for island in &to_visit {
+            if Some(*island) == self.last_left {
+                continue;
+            }
+            if self.berths.refused_at(*island).is_some() {
+                refused.push(*island);
+            } else {
+                fresh.push(*island);
+            }
+        }
+        if !fresh.is_empty() {
+            return fresh;
+        }
+        if !refused.is_empty() {
+            return refused;
+        }
+        if let Some(island) = self.last_left {
+            if to_visit.contains(&island) {
+                return vec![island];
+            }
+        }
+        Vec::new()
+    }
+
     fn sail_step(&self, round: Round, status: &OwnStatus, blocked: &BTreeSet<Cell>) -> Option<Action> {
-        let islands = self.islands_to_sail_to();          // to_visit minus last left, refused ones last
+        // to_visit minus last left, refused ones last
+        let islands = self.islands_to_sail_to();
         let mut goals = Vec::new();
         for island in &islands {
             if let Some(anchorage) = self.island_chart.anchorage_of(*island) {
@@ -409,7 +449,15 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
         let start = State::new(status.position, round, status.hull);
         let cap = self.params.round_cap;
         let safe = route_to_nearest(&self.map, &self.wind, blocked, status.hull, start, &goals, cap);
-        let rocky = route_to_nearest(&self.map, &self.wind, blocked, self.params.rock_damage(), start, &goals, cap);
+        let rocky = route_to_nearest(
+            &self.map,
+            &self.wind,
+            blocked,
+            self.params.rock_damage(),
+            start,
+            &goals,
+            cap,
+        );
         let route = match (safe, rocky) {
             (Some(s), Some(r)) if s.arrival >= r.arrival.saturating_add(ROCK_SAVING) => r,
             (Some(s), _) => s,
@@ -448,47 +496,51 @@ where
 
     /// The best action for `round`. Returns `Action::Hold` if the Ship has sunk.
     fn decide(&mut self, round: Round, view: &ShipView, deadline: Instant) -> (Action, Outbox) {
-        // First `Some` wins: declare, engage, use_island, sail; otherwise Hold.
-        if let Some(memory) = &mut self.memory
-            && let Some(status) = memory.round_open(round, deadline, view)
-        {
-            let certain = memory.book.certain();
+        let Some(memory) = &mut self.memory else {
+            return (Action::Hold, Outbox::new());
+        };
+        let Some(status) = memory.round_open(round, deadline, view) else {
+            return (Action::Hold, Outbox::new());
+        };
+        let blocked = occupied_cells(view, memory.ship);
 
-            let blocked = occupied_cells(view, memory.ship);
-            /*if let Some(action) = memory.declare_step(round, &status, &blocked){
-                return (action, memory.create_outbox());
-            }*/
+        // Diplomacy looks every round, so it remembers who is where and who fired.
+        let other_ships = other_ships(view, memory.ship);
+        let sight = Sight {
+            position: status.position,
+            hull: status.hull,
+            ally: status.ally,
+            ships: other_ships,
+        };
+        let fight = memory
+            .diplomacy
+            .decide(&memory.map, &memory.wind, round, &sight, &memory.book);
 
-            //use island
-            if let Some(use_island) = memory.use_island(round, &status) {
-                (use_island, memory.create_outbox());
+        // First `Some` wins: declare, use island, fight or run, sail to; otherwise Hold.
+        let mut action = memory.declare_steps(round, &status, &blocked);
+
+        //use island
+        if action.is_none() {
+            action = memory.use_island(round, &status);
+            if action.is_none() && status.moored {
+                // The mooring step chose to leave: do not sail straight back.
+                memory.last_left = memory.berths.moored_at();
             }
-            let other_ships = other_ships(view, memory.ship);
-
-            let sight = Sight {
-                position: status.position,
-                hull: status.hull,
-                ally: status.ally,
-                ships: other_ships,
-            };
-
-            //fight or run
-            let mut diplomacy = Diplomacy::new(memory.ship, &memory.params);
-            let fight = diplomacy.decide(&memory.map, &memory.wind, round, &sight, &memory.book);
-            if let Some(action) = fight.action {
-                return (action, fight.outbox);
-            }
-
-            //sail to
-            let mut blocked = occupied_cells(view, memory.ship);
-            if let Some(action) = memory.sail_step(round, &status, &blocked){
-                return (action, memory.create_outbox());
-            }
-
-            (Action::Hold, memory.create_outbox())
-        } else {
-            (Action::Hold, Outbox::new())
         }
+
+        //fight or run
+        if action.is_none() {
+            action = fight.action;
+        }
+
+        //sail to
+        if action.is_none() {
+            action = memory.sail_step(round, &status, &blocked);
+        }
+
+        let action = action.unwrap_or(Action::Hold);
+        memory.diplomacy.played(action);
+        (action, memory.create_outbox(fight.outbox))
     }
     fn on_game_over(&mut self, _round: Round, _reason: EndReason, _outcome: Option<Outcome>) {}
 }

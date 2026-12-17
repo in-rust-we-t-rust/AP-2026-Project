@@ -31,6 +31,7 @@ impl WindTable {
     }
 
     /// The last round answered from the cache; later rounds are recomputed.
+    #[cfg(test)]
     #[must_use]
     pub fn last_cached_round(&self) -> Round {
         // The table always holds round 0, so `len() >= 1`.
@@ -45,7 +46,7 @@ impl WindTable {
         usize::try_from(round)
             .ok()
             .and_then(|index| self.directions.get(index).copied())
-            .unwrap_or_else(|| wind_at(self.seed, round))
+            .unwrap_or_else(|| wind_at(self.seed(), round))
     }
 }
 
