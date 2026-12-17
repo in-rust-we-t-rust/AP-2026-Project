@@ -10,23 +10,18 @@ use crate::knowledge::blocked::occupied_cells;
 use crate::knowledge::clues::ClueBook;
 use crate::knowledge::islands::IslandChart;
 use crate::logic::mooring::{Berths, MooredChoice, MooredSituation, choose};
-use crate::logic::pathfinding::pathfinding::{Route, State, route_to_nearest};
+use crate::logic::pathfinding::search::Route;
 use crate::logic::pathfinding::windtable::WindTable;
-use crate::messages::api;
 use crate::messages::api::{Outbox, Strategy};
 use clue::Clue;
 use geometry::{Cell, Map};
-use islandtrait::island::IslandResponse;
 use messages::harness_prelude::{EndReason, Outcome};
 use messages::messages::info_types::{Action, Delivered};
-use messages::messages::message_types::AdmiraltyToShip;
-use shared::{IslandId, Params, Round, Seed, ShipId, TurnToken};
+
+use shared::{IslandId, Params, Round, Seed, ShipId};
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Deref;
-use std::ptr::read_unaligned;
 use std::string::ToString;
-use std::time::{Duration, Instant};
-use views::Event::Moored;
+use std::time::Instant;
 use views::{Event, Rejection, ShipStatus, ShipView};
 
 /// Declare on a candidate when at most this many remain.
@@ -185,7 +180,7 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
                 Event::Hit { target, hull_left } => {
                     if *target == self.ship {
                         todo!("run away")
-                    }else {
+                    } else {
                         self.rivals.get_mut(target).unwrap().hull = *hull_left;
                     }
                 }
@@ -221,26 +216,23 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
         for cell in self.pending_declared.drain(..) {
             self.book.record_wrong_declaration(cell);
         }
-        match &view.ship_status {
-            ShipStatus::Sunk {
-                sunk_round,
-                full_strength_clues_at_sinking,
-            } => None,
+        match view.ship_status {
+            ShipStatus::Sunk { .. } => None,
             ShipStatus::Afloat {
                 position,
                 hull,
                 moored,
                 ally,
-                owned_clues,
+                ..
             } => {
-                if !*moored {
+                if !moored {
                     self.berths.record_left();
                 }
                 Some(OwnStatus {
-                    position: position.clone(),
-                    hull: hull.clone(),
-                    moored: moored.clone(),
-                    ally: ally.clone(),
+                    position,
+                    hull,
+                    moored,
+                    ally,
                 })
             }
         }
@@ -287,8 +279,10 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
     fn create_outbox(&self) -> Outbox {
         let mut res = Outbox::new();
         for (i, j) in &self.rivals {
-            res.push(i.clone(), Vec::new(), "ciao".to_string())
-                .expect("TODO: panic message");
+            if res.letters().len() <= 3 {
+                res.push(*i, Vec::new(), "ciao".to_string())
+                    .expect("TODO: panic message");
+            }
         }
         res
     }
@@ -341,21 +335,23 @@ where
     }
 
     /// The best action for `round`. Returns `Action::Hold` if the Ship has sunk.
-    fn decide(&mut self, round: Round, view: &ShipView, deadline: std::time::Instant) -> (Action, Outbox) {
+    fn decide(&mut self, round: Round, view: &ShipView, deadline: Instant) -> (Action, Outbox) {
         // First `Some` wins: declare, engage, use_island, sail; otherwise Hold.
-        return if let Some(memory) = &mut self.memory
+        if let Some(memory) = &mut self.memory
             && let Some(status) = memory.round_open(round, deadline, view)
         {
             let certain = memory.book.certain();
 
             //declare winning
-            if certain.contains(&status.position) && certain.len() < memory.params.archipelago_radius.div_ceil(50) as usize {
+            if certain.contains(&status.position)
+                && certain.len() < memory.params.archipelago_radius.div_ceil(50) as usize
+            {
                 return (Action::Declare, memory.create_outbox());
             }
 
             //use island
             if let Some(use_island) = memory.use_island(round, &status) {
-                return (use_island, memory.create_outbox());
+                (use_island, memory.create_outbox());
             }
             //todo!("bombard or run")
 
@@ -373,7 +369,7 @@ where
             (Action::Hold, memory.create_outbox())
         } else {
             (Action::Hold, Outbox::new())
-        };
+        }
     }
     fn on_game_over(&mut self, _round: Round, _reason: EndReason, _outcome: Option<Outcome>) {}
 }
