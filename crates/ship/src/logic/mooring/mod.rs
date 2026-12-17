@@ -1,14 +1,9 @@
 //! Whether a moored Ship stays at its Island or leaves.
-//!
-//! A moored Ship asks its Island for a Clue (`AskClue`), and the Island answers with the Clue
-//! (maybe weakened), asks it to wait some rounds, refuses, or says it has nothing more to give
-//! (`islandtrait`). Every Island must sell its full-strength Clue in the end to a Ship that waits
-//! as long as asked, but leaving the berth resets the wait (`leave_berth`), and a moored
-//! Ship is easy to find, because Island positions are public.
-//!
+//! A moored Ship asks its Island for a Clue (`AskClue`), and the Island answers with the Clue,
+//! asks it to wait some rounds, refuses, or says it has nothing more to give
+//! (`islandtrait`).
 //! [`Berths`] remembers what the Island answered during the current stay, and [`choose`] turns
-//! that, plus what the rest of the Ship knows, into a [`MooredChoice`]. `choose` is a pure
-//! function: same situation, same choice.
+//! that, plus what the rest of the Ship knows, into a [`MooredChoice`].
 
 // Not used by the rest of the Ship yet. Remove once the decision module uses it.
 #![allow(dead_code)]
@@ -38,8 +33,7 @@ pub enum Answer {
     },
     /// The Island gave this Clue, which may be weakened.
     Clue(Clue),
-    /// The Island gave the same Clue twice in a row without asking to wait: staying brings
-    /// nothing new.
+    /// The Island gave the same Clue twice in a row without asking to wait.
     Repeated(Clue),
     /// The Island refused, or gave an answer this Ship does not know.
     Refused,
@@ -88,9 +82,8 @@ pub fn patience(round_cap: Round) -> Round {
     if patience == 0 { 1 } else { patience }
 }
 
-/// Whether to ask, wait or leave. Rules, first match wins:
-///
-/// 1. the Treasure is proven → [`MooredChoice::Leave`], to go and declare it
+/// Whether to ask, wait or leave. Rules:
+/// 1. the Treasure is proven -> [`MooredChoice::Leave`], to go and declare it
 /// 2. in danger -> `Leave`: sinking loses every Clue
 /// 3. the full-strength Clue is held, or the Island answered `NothingMore`, refused, or repeated
 ///    itself -> `Leave`
@@ -99,11 +92,7 @@ pub fn patience(round_cap: Round) -> Round {
 ///    sharper one exists
 /// 6. waiting: the wait is over -> `Ask`; it ends after `round_cap` -> `Leave` (the Clue would come
 ///    too late, even for the ranking); more than [`patience`] rounds are left and other Islands
-///    are still unvisited -> `Leave` (they may make this Clue unnecessary); otherwise
-///    [`MooredChoice::Wait`].
-///
-/// Leaving resets the wait, and the Clues are usually all needed, so a Ship that is not in danger
-/// waits unless the wait is very long. Never panics.
+///    are still unvisited -> `Leave` (they may make this Clue unnecessary); otherwise [`MooredChoice::Wait`].
 #[must_use]
 pub fn choose(situation: &MooredSituation) -> MooredChoice {
     if situation.treasure_known || situation.in_danger || situation.full_strength {
@@ -130,7 +119,6 @@ pub fn choose(situation: &MooredSituation) -> MooredChoice {
 
 /// What the Ship knows about its berth: the Island it is moored at, what that Island answered
 /// during this stay, and the last round each Island refused it.
-///
 /// Guarantees:
 /// - [`Berths::answer`] describes the current stay only: leaving forgets it, because the Island
 ///   resets the wait too;
@@ -155,17 +143,14 @@ impl Berths {
         self.stay = Some((island, Answer::NotAsked));
     }
 
-    /// Records that the Ship is no longer moored. Call it whenever the view says `moored` is
-    /// `false`.
+    /// Records that the Ship is no longer moored. Call it whenever the view says `moored` is `false`.
     pub fn record_left(&mut self) {
         self.stay = None;
     }
 
     /// Records `Event::Answered` received for `round`.
-    ///
     /// An answer proves the Ship is moored at `island`, so a missed `Moored` event is made good.
-    /// `Wait(n)` means the Island answers from round `round + n` on (saturating, so a huge `n`
-    /// from a hostile Island cannot overflow). The same Clue twice in a row becomes
+    /// `Wait(n)` means the Island answers from round `round + n` on. The same Clue twice in a row becomes
     /// [`Answer::Repeated`]. An answer this Ship does not know is treated as a refusal, but is
     /// not remembered as one. Never panics.
     pub fn record_answer(&mut self, island: IslandId, round: Round, answer: &IslandResponse) {
@@ -198,7 +183,7 @@ impl Berths {
         self.stay = Some((island, recorded));
     }
 
-    /// The Island the Ship is moored at, or `None` if it is not moored (as far as recorded).
+    /// The Island the Ship is moored at, or `None` if it is not moored.
     #[must_use]
     pub fn moored_at(&self) -> Option<IslandId> {
         let (island, _) = self.stay?;
