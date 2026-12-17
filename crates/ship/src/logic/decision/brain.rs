@@ -460,13 +460,12 @@ where
                 position: status.position,
                 hull: status.hull,
                 ally: status.ally,
-                //ships: blocked todo!("when updated");
-                ships: Vec::new(),
+                ships: blocked
             };
 
             //fight or run
             let mut diplomacy = Diplomacy::new(memory.ship, &memory.params);
-            let fight = diplomacy.decide(&memory.map, round, &sight, &memory.book);
+            let fight = diplomacy.decide(&memory.map, &memory.wind ,round, &sight, &memory.book);
             if let Some(action) = fight.action {
                 return (action, fight.outbox);
             }
