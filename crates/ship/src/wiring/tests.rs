@@ -127,8 +127,11 @@ fn every_round_gets_one_submission_with_its_token() {
     admiralty.tx.send(welcome()).unwrap();
     for round in 1..=3 {
         admiralty.tx.send(round_open(round)).unwrap();
-        let ShipToAdmiralty::Submit { round: got, token, .. } =
-            admiralty.rx.recv_timeout(LONG).expect("a submission for every round");
+        let ShipToAdmiralty::Submit { round: got, token, .. } = admiralty
+            .rx
+            .recv_timeout(LONG)
+            .expect("a submission for every round")
+            .into_message();
         assert_eq!((got, token), (round, TurnToken::new(500 + u64::from(round))));
     }
     admiralty.tx.send(game_over(3)).unwrap();
