@@ -30,7 +30,7 @@ use views::Event::Moored;
 use views::{Event, Rejection, ShipStatus, ShipView};
 
 /// Declare on a candidate when at most this many remain.
-const DECLARE_LIMIT: usize = 5;
+const DECLARE_LIMIT: usize = 2;
 /// Rounds a rock must save to be worth entering.
 const ROCK_SAVING: Round = 6; //todo!()
 
@@ -178,15 +178,16 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
         for i in &events {
             match i {
                 Event::Fired { by, target } => {
-                    if *by == self.ship {
+                    if *target == self.ship {
                         self.fired_on = true;
                     }
                 }
                 Event::Hit { target, hull_left } => {
                     if *target == self.ship {
                         todo!("run away")
+                    }else {
+                        self.rivals.get_mut(target).unwrap().hull = *hull_left;
                     }
-                    self.rivals.get_mut(target).unwrap().hull = *hull_left
                 }
                 Event::Moored { island } => self.berths.record_moored(*island),
                 Event::Answered { island, answer } => {
@@ -345,10 +346,10 @@ where
         return if let Some(memory) = &mut self.memory
             && let Some(status) = memory.round_open(round, deadline, view)
         {
-            let likely = memory.book.likely();
+            let certain = memory.book.certain();
 
             //declare winning
-            if likely.contains(&status.position) && likely.len() < DECLARE_LIMIT {
+            if certain.contains(&status.position) && certain.len() < memory.params.archipelago_radius.div_ceil(50) as usize {
                 return (Action::Declare, memory.create_outbox());
             }
 
