@@ -43,6 +43,7 @@ pub fn other_ships(view: &ShipView, me: ShipId) -> BTreeMap<ShipId, Cell> {
 /// - the cell of `me` is never included because of `me`;
 /// - Ships the view does not show (`None`, e.g. out of sight or sunk) block nothing;
 /// - the result depends only on `view` and `me`.
+///
 /// A Ship that cannot be seen may still occupy a cell, so a move to a cell outside this set can
 /// still be refused (it then counts as `Hold`). Never panics.
 pub fn occupied_cells(view: &ShipView, me: ShipId) -> BTreeSet<Cell> {

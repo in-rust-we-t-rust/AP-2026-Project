@@ -266,7 +266,7 @@ fn every_goal_is_certain() {
     let mut book = book_with_line();
     book.record_letter(ShipId(1), 3, [half_plane(Axis::R, Bound::AtMost(0))]);
     let goals = hunt_goals(&book);
-    assert!(!goals.is_empty());
+    assert_ne!(goals, Vec::new());
     for cell in &goals {
         assert!(book.certain().contains(cell));
     }
@@ -278,5 +278,5 @@ fn no_goal_once_every_cell_is_ruled_out() {
     for cell in line(-1, 4) {
         book.record_wrong_declaration(cell);
     }
-    assert!(hunt_goals(&book).is_empty());
+    assert_eq!(hunt_goals(&book), Vec::<Cell>::new());
 }

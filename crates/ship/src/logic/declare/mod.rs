@@ -70,6 +70,7 @@ pub fn hunt_rounds(to_candidate: Round, candidates: usize) -> Round {
 ///    round or later -> always
 /// 4. a rival is nearer to the candidates -> not yet: a wrong guess would lead it there
 /// 5. otherwise -> if [`hunt_rounds`] is at most `to_clue`
+///
 /// When the hunt is worth it, the choice is [`DeclareChoice::Declare`] if the Ship already stands
 /// on a candidate (`to_candidate == Some(0)`), else [`DeclareChoice::Hunt`].
 /// Never panics.
