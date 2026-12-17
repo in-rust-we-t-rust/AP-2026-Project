@@ -6,11 +6,11 @@
 // Temporary: remove once the bodies are written and `run` calls the brain.
 #![allow(dead_code, unused_variables, clippy::needless_pass_by_value)]
 
-use crate::knowledge::blocked::occupied_cells;
+use crate::knowledge::blocked::{occupied_cells, other_ships};
 use crate::knowledge::clues::ClueBook;
 use crate::knowledge::islands::IslandChart;
 use crate::logic::mooring::{Answer, Berths, MooredChoice, MooredSituation, choose};
-use crate::logic::pathfinding::search::{Route, State, arrival_rounds, heuristic};
+use crate::logic::pathfinding::search::{arrival_rounds, heuristic, NextStep, Route, State, route_to_nearest};
 use crate::logic::pathfinding::windtable::WindTable;
 use crate::messages::api::{Outbox, Strategy};
 use clue::Clue;
@@ -24,6 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::string::ToString;
 use std::time::Instant;
 use views::{Event, Rejection, ShipStatus, ShipView};
+use crate::logic::declare;
+use crate::logic::declare::{hunt_goals, DeclareChoice, DeclareSituation};
 
 /// Declare on a candidate when at most this many remain.
 const DECLARE_LIMIT: usize = 2;
@@ -326,11 +328,11 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
         }
     }
 
-    /*fn declare_steps(&self, round: Round, status: &OwnStatus, blocked: &BTreeSet<Cell>) -> Option<Action>{
+    fn declare_steps(&self, round: Round, status: &OwnStatus, blocked: &BTreeSet<Cell>) -> Option<Action>{
         let start = State::new(status.position, round, status.hull);
         let rock_damage = self.params.rock_damage();
 
-        let goals = hunt_goals(&self);
+        let goals = hunt_goals(&self.book);
         let route = route_to_nearest(&self.map, &self.wind, blocked, rock_damage, start, &goals, self.params.round_cap);
         let mut to_candidate = None;
         if let Some(route) = &route{
@@ -353,7 +355,7 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
             },
             DeclareChoice::GetClue => None,
         }
-    }*/
+    }
     //rounds until the next Island Clue would be in hand, None if no Island can give one.
     fn rounds_to_next_clue(&self, round: Round, status: &OwnStatus, blocked: &BTreeSet<Cell>) -> Option<Round> {
         let to_visit = self.book.islands_to_visit();
@@ -452,7 +454,7 @@ where
             if let Some(use_island) = memory.use_island(round, &status) {
                 (use_island, memory.create_outbox());
             }
-            let blocked = occupied_cells(view, memory.ship); //todo!("call others_hips");
+            let blocked = other_ships(view, memory.ship);
 
             let sight = Sight {
                 position: status.position,
