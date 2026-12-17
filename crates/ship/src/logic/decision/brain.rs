@@ -9,8 +9,8 @@
 use crate::knowledge::blocked::occupied_cells;
 use crate::knowledge::clues::ClueBook;
 use crate::knowledge::islands::IslandChart;
-use crate::logic::mooring::{Berths, MooredChoice, MooredSituation, choose};
-use crate::logic::pathfinding::search::Route;
+use crate::logic::mooring::{Answer, Berths, MooredChoice, MooredSituation, choose};
+use crate::logic::pathfinding::search::{Route, State, arrival_rounds, heuristic};
 use crate::logic::pathfinding::windtable::WindTable;
 use crate::messages::api::{Outbox, Strategy};
 use clue::Clue;
@@ -18,6 +18,7 @@ use geometry::{Cell, Map};
 use messages::harness_prelude::{EndReason, Outcome};
 use messages::messages::info_types::{Action, Delivered};
 
+use crate::logic::diplomacy::diplo::{Diplomacy, Sight};
 use shared::{IslandId, Params, Round, Seed, ShipId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::string::ToString;
@@ -179,7 +180,7 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
                 }
                 Event::Hit { target, hull_left } => {
                     if *target == self.ship {
-                        todo!("run away")
+                        self.fired_on = true;
                     } else {
                         self.rivals.get_mut(target).unwrap().hull = *hull_left;
                     }
@@ -227,6 +228,13 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
             } => {
                 if !moored {
                     self.berths.record_left();
+                    for (ship, seen) in view.ship_position.iter() {
+                        if let Some(cell) = seen {
+                            if let Some(rival) = self.rivals.get_mut(&ship) {
+                                rival.last_seen = Some((*cell, round));
+                            }
+                        }
+                    }
                 }
                 Some(OwnStatus {
                     position,
@@ -317,6 +325,99 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
             IslandStatus::Untried | IslandStatus::Waiting { .. } | IslandStatus::Unconfirmed => true,
         }
     }
+
+    /*fn declare_steps(&self, round: Round, status: &OwnStatus, blocked: &BTreeSet<Cell>) -> Option<Action>{
+        let start = State::new(status.position, round, status.hull);
+        let rock_damage = self.params.rock_damage();
+
+        let goals = hunt_goals(&self);
+        let route = route_to_nearest(&self.map, &self.wind, blocked, rock_damage, start, &goals, self.params.round_cap);
+        let mut to_candidate = None;
+        if let Some(route) = &route{
+            to_candidate = Some(route.arrival.saturating_sub(round));
+        }
+        let situation = DeclareSituation{
+            round,
+            round_cap: self.params.round_cap,
+            candidates: self.book.certain().len(),
+            to_candidate,
+            to_clue: self.rounds_to_next_clue(round, status, blocked),
+            rival_closer: self.rival_closer(status.position, status.ally, &goals),
+        };
+        match declare::choose(&situation) {
+            DeclareChoice::Declare => Some(Action::Declare),
+            DeclareChoice::Hunt => match route?.next_step(round) {
+                NextStep::Move { to } => Some(Action::Move { to }),
+                NextStep::Wait => Some(Action::Hold),
+                NextStep::Arrived => Some(Action::Declare),
+            },
+            DeclareChoice::GetClue => None,
+        }
+    }*/
+    //rounds until the next Island Clue would be in hand, None if no Island can give one.
+    fn rounds_to_next_clue(&self, round: Round, status: &OwnStatus, blocked: &BTreeSet<Cell>) -> Option<Round> {
+        let to_visit = self.book.islands_to_visit();
+
+        // Moored at an Island that still has a Clue: only the wait and one AskClue are left.
+        if status.moored {
+            if let Some(island) = self.berths.moored_at() {
+                if to_visit.contains(&island) {
+                    if let Some(Answer::Waiting { ready_at }) = self.berths.answer() {
+                        return Some(ready_at.saturating_sub(round).saturating_add(1));
+                    }
+                    return Some(1);
+                }
+            }
+        }
+        // Otherwise: sail to the nearest anchorage, then Moor and AskClue (2 rounds).
+        let start = State::new(status.position, round, status.hull);
+        let arrivals = arrival_rounds(
+            &self.map,
+            &self.wind,
+            blocked,
+            self.params.rock_damage(),
+            start,
+            self.params.round_cap,
+        );
+        let mut best: Option<Round> = None;
+        for island in to_visit {
+            let Some(anchorage) = self.island_chart.anchorage_of(island) else {
+                continue;
+            };
+            for cell in anchorage {
+                if let Some(arrival) = arrivals.get(cell) {
+                    let rounds = arrival.round.saturating_sub(round).saturating_add(2);
+                    let better = match best {
+                        Some(b) => rounds < b,
+                        None => true,
+                    };
+                    if better {
+                        best = Some(rounds);
+                    }
+                }
+            }
+        }
+        best
+    }
+    /// Whether a rival (not the ally) was last seen nearer to the candidates than this Ship.
+    fn rival_closer(&self, me: Cell, ally: Option<ShipId>, goals: &[Cell]) -> bool {
+        let Some(mine) = heuristic(me, goals) else {
+            return false;
+        };
+        for (id, rival) in &self.rivals {
+            if Some(*id) == ally {
+                continue;
+            }
+            if let Some((cell, _seen)) = rival.last_seen {
+                if let Some(theirs) = heuristic(cell, goals) {
+                    if theirs < mine {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
 }
 
 impl<T> Strategy<T> for Brain<T>
@@ -342,20 +443,32 @@ where
         {
             let certain = memory.book.certain();
 
-            //declare winning
-            if certain.contains(&status.position)
-                && certain.len() < memory.params.archipelago_radius.div_ceil(50) as usize
-            {
-                return (Action::Declare, memory.create_outbox());
-            }
+            let blocked = occupied_cells(view, memory.ship);
+            /*if let Some(action) = memory.declare_step(round, &status, &blocked){
+                return (action, memory.create_outbox());
+            }*/
 
             //use island
             if let Some(use_island) = memory.use_island(round, &status) {
                 (use_island, memory.create_outbox());
             }
-            //todo!("bombard or run")
+            let blocked = occupied_cells(view, memory.ship); //todo!("call others_hips");
 
-            let blocked = occupied_cells(view, memory.ship);
+            let sight = Sight {
+                position: status.position,
+                hull: status.hull,
+                ally: status.ally,
+                //ships: blocked todo!("when updated");
+                ships: Vec::new(),
+            };
+
+            //fight or run
+            let mut diplomacy = Diplomacy::new(memory.ship, &memory.params);
+            let fight = diplomacy.decide(&memory.map, round, &sight, &memory.book);
+            if let Some(action) = fight.action {
+                return (action, fight.outbox);
+            }
+
             /*if route_to_nearest(
                             memory.map,
                             &memory.wind,

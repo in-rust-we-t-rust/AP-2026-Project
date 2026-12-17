@@ -28,14 +28,14 @@ use views::ShipView;
 ///
 /// A Ship that cannot be seen may still occupy a cell, so a move to a cell outside this set can
 /// still be refused (it then counts as `Hold`). Never panics.
-pub fn occupied_cells(view: &ShipView, me: ShipId) -> BTreeSet<Cell> {
+pub fn occupied_cells(view: &ShipView, me: ShipId) -> BTreeSet<(ShipId, Cell)> {
     let mut blocked = BTreeSet::new();
     for (ship, position) in view.ship_position.iter() {
         if ship == me {
             continue;
         }
         if let Some(cell) = position {
-            blocked.insert(*cell);
+            blocked.insert((ship, *cell));
         }
     }
     blocked
