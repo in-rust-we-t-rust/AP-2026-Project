@@ -339,11 +339,6 @@ impl<T: Map + Clone + PartialEq + Send> ShipLink<T> {
         }
     }
 
-    /// Makes the logs written by the Strategy carry the round number.
-    fn enter_round(&self, round: Round) -> Option<ShipRound> {
-        self.ship.map(|id| ShipRound::enter(id, round))
-    }
-
     pub(self) fn log_incoming(&self, incoming: &Incoming<T>) {
         let round = incoming.round();
         self.log_message(incoming, round, Dir::Recv);
@@ -474,13 +469,18 @@ impl<T: Map + Clone + PartialEq + Send> ShipLink<T> {
     }
 }
 
-/// Main loop of the Ship: to be called from `ShipTrait::run`.
+/// Makes the logs written by the Strategy carry the round number.
+fn enter_round(ship: Option<ShipId>, round: Round) -> Option<impl Sized> {
+    ship.map(|id| ShipRound::new(id, round).enter())
+}
+
+/// Main loop of the Ship
 pub fn drive<T, B>(link: &mut ShipLink<T>, brain: &mut B)
 where
     T: Map + Clone + PartialEq + Send,
     B: Strategy<T>,
 {
-    // Consecutive odd receive outcomes: a few are tolerated, then we stop.
+    // Consecutive odd receive outcomes
     let mut unexpected: u8 = 0;
     loop {
         let incoming = match link.recv() {
@@ -499,12 +499,12 @@ where
                 brain.on_welcome(i.ship, i.roster, i.params, i.map, i.weather_seed);
             }
             Incoming::RoundResult(r) => {
-                let _scope = link.enter_round(r.round);
+                let _scope = enter_round(link.ship, r.round);
                 brain.on_result(r.round, r.events, r.inbox, r.rejected);
             }
             Incoming::RoundOpen(open) => {
                 let round = open.round();
-                let _scope = link.enter_round(round);
+                let _scope = enter_round(link.ship, round);
                 let (action, outbox) = brain.decide(round, &open.view, open.brain_deadline());
                 if Instant::now() > open.hard_deadline() {
                     // Too late: the Admiralty already played Hold for this round.
@@ -527,7 +527,7 @@ where
                 }
             }
             Incoming::GameOver(e) => {
-                let _scope = link.enter_round(e.round);
+                let _scope = enter_round(link.ship, e.round);
                 brain.on_game_over(e.round, e.reason, e.outcome);
                 return;
             }
