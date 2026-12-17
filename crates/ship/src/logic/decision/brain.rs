@@ -6,6 +6,14 @@
 // Temporary: remove once the bodies are written and `run` calls the brain.
 #![allow(dead_code, unused_variables, clippy::needless_pass_by_value)]
 
+use crate::knowledge::blocked::occupied_cells;
+use crate::knowledge::clues::ClueBook;
+use crate::knowledge::islands::IslandChart;
+use crate::logic::mooring::{Berths, MooredChoice, MooredSituation, choose};
+use crate::logic::pathfinding::pathfinding::{Route, State, route_to_nearest};
+use crate::logic::pathfinding::windtable::WindTable;
+use crate::messages::api;
+use crate::messages::api::{Outbox, Strategy};
 use clue::Clue;
 use geometry::{Cell, Map};
 use islandtrait::island::IslandResponse;
@@ -18,17 +26,12 @@ use std::ops::Deref;
 use std::ptr::read_unaligned;
 use std::string::ToString;
 use std::time::{Duration, Instant};
+use views::Event::Moored;
 use views::{Event, Rejection, ShipStatus, ShipView};
-use crate::knowledge::blocked::occupied_cells;
-use crate::knowledge::clues::ClueBook;
-use crate::knowledge::islands::IslandChart;
-use crate::logic::pathfinding::pathfinding::{route_to_nearest, Route, State};
-use crate::logic::pathfinding::windtable::WindTable;
-use crate::messages::api;
-use crate::messages::api::{Outbox, Strategy};
 
 /// Declare on a candidate when at most this many remain.
-const DECLARE_LIMIT: usize = 5;/// Rounds a rock must save to be worth entering.
+const DECLARE_LIMIT: usize = 5;
+/// Rounds a rock must save to be worth entering.
 const ROCK_SAVING: Round = 6; //todo!()
 
 /// The Ship's own state this round, copied out of `ShipStatus::Afloat`.
@@ -97,7 +100,6 @@ struct Plan {
     route: Route,
 }
 
-
 pub(crate) struct Brain<T: Map> {
     memory: Option<Memory<T>>,
 }
@@ -120,30 +122,28 @@ pub(crate) struct Memory<T: Map> {
     believed: BTreeSet<Cell>,
     ///  The land cells of each Island and Water cells from which each Island can be moored at.
     island_chart: IslandChart,
-    islands: BTreeMap<IslandId, IslandStatus>,
     rivals: BTreeMap<ShipId, Rival>,
     /// `ShipView` only says whether the Ship is moored, not where.
-    moored_at: Option<IslandId>,
+    berths: Berths,
     last_action: Action,
+    fired_on: bool,
     plan: Option<Plan>,
 }
 
 impl<T: Map + Clone + PartialEq + Send> Memory<T> {
     pub fn new(ship: ShipId, roster: Vec<ShipId>, params: Params, map: T, weather_seed: Seed) -> Self {
         let island_chart = IslandChart::new(&map);
-        let islands = island_chart.ids().map(|id| (id, IslandStatus::Untried)).collect();
-        let book =  ClueBook::new(&map, island_chart.ids());
+        let book = ClueBook::new(&map, island_chart.ids());
         //todo!("create path")
         Memory {
             ship,
             params,
+            book,
             map,
             wind: WindTable::new(weather_seed, params.round_cap),
-            book,
             pending_declared: Vec::new(),
             believed: BTreeSet::new(),
             island_chart,
-            islands,
             rivals: roster
                 .into_iter()
                 .filter(|&id| id != ship)
@@ -156,9 +156,10 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
                     (id, rival)
                 })
                 .collect(),
-            moored_at: None,
             last_action: Action::Hold,
             plan: None,
+            fired_on: false,
+            berths: Berths::new(),
         }
     }
     pub fn round_results(
@@ -169,16 +170,16 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
         rejected: Option<Rejection>,
     ) {
         //todo!("On rejection")
-        for letter in &inbox{
-            self.book.record_letter(letter.from, letter.round, letter.clues.iter().copied());
+        for letter in &inbox {
+            self.book
+                .record_letter(letter.from, letter.round, letter.clues.iter().copied());
         }
+        self.fired_on = false;
         for i in &events {
             match i {
                 Event::Fired { by, target } => {
                     if *by == self.ship {
-                        ()
-                    } else {
-                        todo!("run away")
+                        self.fired_on = true;
                     }
                 }
                 Event::Hit { target, hull_left } => {
@@ -187,25 +188,27 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
                     }
                     self.rivals.get_mut(target).unwrap().hull = *hull_left
                 }
-                Event::Moored { island } => self.moored_at = Some(island.clone()),
-                Event::AllianceFormed { proposer, accepter } => {
-                    if *proposer == self.ship {
-                        todo!("Add ally")
-                    } else {
-                        ()
-                    }
+                Event::Moored { island } => self.berths.record_moored(*island),
+                Event::Answered { island, answer } => {
+                    self.book.record_island(*island, answer);
+                    self.berths.record_answer(*island, round, answer);
                 }
-                Event::AllianceBroken { by, with } => {
-                    if *with == self.ship {
-                        todo!("Remove ally")
-                    } else {
-                        ()
-                    }
-                }
-                Event::Answered {island, answer} => self.book.record_island(*island, answer),
-                Event::Inherited {from, clues } => self.book.record_inherited(*from, round, clues.iter().copied()),
-                Event::Declared {cell, ..} => self.pending_declared.push(*cell),
-                _ => ()
+                Event::Inherited { from, clues } => self.book.record_inherited(*from, round, clues.iter().copied()),
+                Event::Declared { cell, .. } => self.pending_declared.push(*cell),
+                _ => (), //todo!("alliance");
+                         /*Event::AllianceFormed { proposer, accepter } => {
+                             if *proposer == self.ship {
+
+                             } else {
+                                 ()
+                             }
+                         }
+                         Event::AllianceBroken { by, with } => {
+                             if *with == self.ship {
+                             } else {
+                                 ()
+                             }
+                         }*/
             }
         }
     }
@@ -214,24 +217,77 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
 
     /// Reads the view and updates rival sightings. `None` if the Ship has sunk.
     fn round_open(&mut self, round: Round, deadline: Instant, view: &ShipView) -> Option<OwnStatus> {
-        for cell in self.pending_declared.drain(..){
+        for cell in self.pending_declared.drain(..) {
             self.book.record_wrong_declaration(cell);
         }
         match &view.ship_status {
-            ShipStatus::Sunk { sunk_round, full_strength_clues_at_sinking } => None,
-            ShipStatus::Afloat { position, hull, moored, ally, owned_clues } =>
+            ShipStatus::Sunk {
+                sunk_round,
+                full_strength_clues_at_sinking,
+            } => None,
+            ShipStatus::Afloat {
+                position,
+                hull,
+                moored,
+                ally,
+                owned_clues,
+            } => {
+                if !*moored {
+                    self.berths.record_left();
+                }
                 Some(OwnStatus {
                     position: position.clone(),
                     hull: hull.clone(),
                     moored: moored.clone(),
-                    ally: ally.clone()
+                    ally: ally.clone(),
                 })
+            }
         }
     }
-    fn create_outbox(&self) -> Outbox{
+    fn use_island(&self, round: Round, status: &OwnStatus) -> Option<Action> {
+        if !status.moored {
+            return None;
+        }
+        let Some(island) = self.berths.moored_at() else {
+            return Some(Action::AskClue);
+        };
+        let Some(answer) = self.berths.answer() else {
+            return Some(Action::AskClue);
+        };
+
+        let mut full_strength = false;
+        if let Some(stored) = self.book.island_clues().get(&island) {
+            full_strength = stored.full_strength;
+        }
+
+        let mut other_islands_left = false;
+        for id in self.book.islands_to_visit() {
+            if id != island {
+                other_islands_left = true;
+            }
+        }
+
+        let situation = MooredSituation {
+            round,
+            round_cap: self.params.round_cap,
+            treasure_known: self.book.treasure().is_some(),
+            in_danger: self.fired_on || status.hull <= self.params.bombard_damage,
+            full_strength,
+            answer,
+            other_islands_left,
+        };
+        match choose(&situation) {
+            MooredChoice::Ask => Some(Action::AskClue),
+            MooredChoice::Wait => Some(Action::Hold),
+            MooredChoice::Leave => None,
+        }
+    }
+
+    fn create_outbox(&self) -> Outbox {
         let mut res = Outbox::new();
-        for (i, j) in &self.rivals{
-            res.push(i.clone(), Vec::new(), "ciao".to_string()).expect("TODO: panic message");
+        for (i, j) in &self.rivals {
+            res.push(i.clone(), Vec::new(), "ciao".to_string())
+                .expect("TODO: panic message");
         }
         res
     }
@@ -268,7 +324,6 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
     }
 }
 
-
 impl<T> Strategy<T> for Brain<T>
 where
     T: Map + Clone + PartialEq + Send,
@@ -287,67 +342,37 @@ where
     /// The best action for `round`. Returns `Action::Hold` if the Ship has sunk.
     fn decide(&mut self, round: Round, view: &ShipView, deadline: std::time::Instant) -> (Action, Outbox) {
         // First `Some` wins: declare, engage, use_island, sail; otherwise Hold.
-        let mut option_status = Option::None;
-        if let Some(memory) = &mut self.memory{
-            let option_status = memory.round_open(round, deadline, view);
-            match option_status{
-                None => return (Action::Hold, Outbox::new()) ,
-                _ => ()
-            }
-        }
-        let mut status: OwnStatus = option_status.unwrap();
-
-        if let Some(memory) = &mut self.memory{
+        return if let Some(memory) = &mut self.memory
+            && let Some(status) = memory.round_open(round, deadline, view)
+        {
             let likely = memory.book.likely();
+
             //declare winning
             if likely.contains(&status.position) && likely.len() < DECLARE_LIMIT {
-                return (Action::Declare, Outbox::new());
+                return (Action::Declare, memory.create_outbox());
             }
 
-            if let moored = Some(memory.moored_at) {
-                if
+            //use island
+            if let Some(use_island) = memory.use_island(round, &status) {
+                return (use_island, memory.create_outbox());
             }
+            //todo!("bombard or run")
 
-            if !memory.moored_at && inside_moor_range{
-
-            }
-            if bombard or run{}
-            //todo!("build blocked and goals use path to set horizon")
             let blocked = occupied_cells(view, memory.ship);
-            if route_to_nearest(
-                memory.map,
-                &memory.wind,
-                &blocked,
-                memory.params.hull_strength.div_ceil(2),
-                State::new(status.position, round, status.hull),
-            ) {
-                Action::Move {to: }
-            }
-
-
-            match status.ally{
-                Some(ally) => {
-                    if ally attacked {
-                        
-                    }
-                },
-                None => {
-                    if alliance proposed {
-                        Action::AcceptAlliance;
-                    } else ()
-                }
-            }
-
-
-
-            Action::Hold
-
-
-
-        }
-
-
-        todo!("ORDER ACTIONS BY PRIORITY, check if status is exhaustive")
+            /*if route_to_nearest(
+                            memory.map,
+                            &memory.wind,
+                            &blocked,
+                            memory.params.hull_strength.div_ceil(2),
+                            State::new(status.position, round, status.hull),
+                        ) {
+                            Action::Move {to: }
+                        }
+            */
+            (Action::Hold, memory.create_outbox())
+        } else {
+            (Action::Hold, Outbox::new())
+        };
     }
     fn on_game_over(&mut self, _round: Round, _reason: EndReason, _outcome: Option<Outcome>) {}
 }
