@@ -30,7 +30,7 @@ use views::{Event, Rejection, ShipStatus, ShipView};
 /// Declare on a candidate when at most this many remain.
 const DECLARE_LIMIT: usize = 2;
 /// Rounds a rock must save to be worth entering.
-const ROCK_SAVING: Round = 6; //todo!()
+const ROCK_SAVING: Round = 20; //todo!()
 
 /// The Ship's own state this round, copied out of `ShipStatus::Afloat`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,7 +132,6 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
     pub fn new(ship: ShipId, roster: Vec<ShipId>, params: Params, map: T, weather_seed: Seed) -> Self {
         let island_chart = IslandChart::new(&map);
         let book = ClueBook::new(&map, island_chart.ids());
-        //todo!("create path")
         Memory {
             ship,
             params,
@@ -296,38 +295,6 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
         }
         res
     }
-    /// Cells to stand on to reach `goal`.
-    fn goal_cells(&self, goal: Goal) -> Vec<Cell> {
-        match goal {
-            Goal::Island(id) => self
-                .island_chart
-                .anchorage_of(id)
-                .map(|cells| cells.iter().copied().collect())
-                .unwrap_or_default(),
-            Goal::Treasure(cell) => vec![cell],
-        }
-    }
-
-    /// Where the plan says the Ship stands at the start of `round`.
-    /// Moves are in increasing `depart` order; a move played in round d lands in round d + 1.
-    fn expected_position(plan: &Plan, round: Round) -> Cell {
-        plan.route
-            .moves
-            .iter()
-            .take_while(|planned| planned.depart < round)
-            .last()
-            .map_or(plan.start, |planned| planned.to)
-    }
-
-    /// Whether an Island is still worth a visit.
-    fn wants_visit(status: IslandStatus, round: Round) -> bool {
-        match status {
-            IslandStatus::Full => false,
-            IslandStatus::Refused { retry_at } => round >= retry_at,
-            IslandStatus::Untried | IslandStatus::Waiting { .. } | IslandStatus::Unconfirmed => true,
-        }
-    }
-
     fn declare_steps(&self, round: Round, status: &OwnStatus, blocked: &BTreeSet<Cell>) -> Option<Action> {
         let start = State::new(status.position, round, status.hull);
         let rock_damage = self.params.rock_damage();
@@ -428,6 +395,40 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
         }
         false
     }
+    fn sail_step(&self, round: Round, status: &OwnStatus, blocked: &BTreeSet<Cell>) -> Option<Action> {
+        let islands = self.islands_to_sail_to();          // to_visit minus last left, refused ones last
+        let mut goals = Vec::new();
+        for island in &islands {
+            if let Some(anchorage) = self.island_chart.anchorage_of(*island) {
+                for cell in anchorage {
+                    goals.push(*cell);
+                }
+            }
+        }
+
+        let start = State::new(status.position, round, status.hull);
+        let cap = self.params.round_cap;
+        let safe = route_to_nearest(&self.map, &self.wind, blocked, status.hull, start, &goals, cap);
+        let rocky = route_to_nearest(&self.map, &self.wind, blocked, self.params.rock_damage(), start, &goals, cap);
+        let route = match (safe, rocky) {
+            (Some(s), Some(r)) if s.arrival >= r.arrival.saturating_add(ROCK_SAVING) => r,
+            (Some(s), _) => s,
+            (None, r) => r?,
+        };
+
+        match route.next_step(round) {
+            NextStep::Arrived => {
+                for island in self.island_chart.islands_beside(status.position) {
+                    if islands.contains(&island) {
+                        return Some(Action::Moor { island });
+                    }
+                }
+                None
+            }
+            NextStep::Move { to } => Some(Action::Move { to }),
+            NextStep::Wait => Some(Action::Hold),
+        }
+    }
 }
 
 impl<T> Strategy<T> for Brain<T>
@@ -462,13 +463,13 @@ where
             if let Some(use_island) = memory.use_island(round, &status) {
                 (use_island, memory.create_outbox());
             }
-            let blocked = other_ships(view, memory.ship);
+            let other_ships = other_ships(view, memory.ship);
 
             let sight = Sight {
                 position: status.position,
                 hull: status.hull,
                 ally: status.ally,
-                ships: blocked,
+                ships: other_ships,
             };
 
             //fight or run
@@ -478,16 +479,12 @@ where
                 return (action, fight.outbox);
             }
 
-            /*if route_to_nearest(
-                            memory.map,
-                            &memory.wind,
-                            &blocked,
-                            memory.params.hull_strength.div_ceil(2),
-                            State::new(status.position, round, status.hull),
-                        ) {
-                            Action::Move {to: }
-                        }
-            */
+            //sail to
+            let mut blocked = occupied_cells(view, memory.ship);
+            if let Some(action) = memory.sail_step(round, &status, &blocked){
+                return (action, memory.create_outbox());
+            }
+
             (Action::Hold, memory.create_outbox())
         } else {
             (Action::Hold, Outbox::new())
