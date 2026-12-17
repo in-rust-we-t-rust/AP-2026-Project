@@ -10,7 +10,7 @@ use crate::knowledge::blocked::{occupied_cells, other_ships};
 use crate::knowledge::clues::ClueBook;
 use crate::knowledge::islands::IslandChart;
 use crate::logic::mooring::{Answer, Berths, MooredChoice, MooredSituation, choose};
-use crate::logic::pathfinding::search::{arrival_rounds, heuristic, NextStep, Route, State, route_to_nearest};
+use crate::logic::pathfinding::search::{NextStep, Route, State, arrival_rounds, heuristic, route_to_nearest};
 use crate::logic::pathfinding::windtable::WindTable;
 use crate::messages::api::{Outbox, Strategy};
 use clue::Clue;
@@ -18,14 +18,14 @@ use geometry::{Cell, Map};
 use messages::harness_prelude::{EndReason, Outcome};
 use messages::messages::info_types::{Action, Delivered};
 
+use crate::logic::declare;
+use crate::logic::declare::{DeclareChoice, DeclareSituation, hunt_goals};
 use crate::logic::diplomacy::diplo::{Diplomacy, Sight};
 use shared::{IslandId, Params, Round, Seed, ShipId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::string::ToString;
 use std::time::Instant;
 use views::{Event, Rejection, ShipStatus, ShipView};
-use crate::logic::declare;
-use crate::logic::declare::{hunt_goals, DeclareChoice, DeclareSituation};
 
 /// Declare on a candidate when at most this many remain.
 const DECLARE_LIMIT: usize = 2;
@@ -328,17 +328,25 @@ impl<T: Map + Clone + PartialEq + Send> Memory<T> {
         }
     }
 
-    fn declare_steps(&self, round: Round, status: &OwnStatus, blocked: &BTreeSet<Cell>) -> Option<Action>{
+    fn declare_steps(&self, round: Round, status: &OwnStatus, blocked: &BTreeSet<Cell>) -> Option<Action> {
         let start = State::new(status.position, round, status.hull);
         let rock_damage = self.params.rock_damage();
 
         let goals = hunt_goals(&self.book);
-        let route = route_to_nearest(&self.map, &self.wind, blocked, rock_damage, start, &goals, self.params.round_cap);
+        let route = route_to_nearest(
+            &self.map,
+            &self.wind,
+            blocked,
+            rock_damage,
+            start,
+            &goals,
+            self.params.round_cap,
+        );
         let mut to_candidate = None;
-        if let Some(route) = &route{
+        if let Some(route) = &route {
             to_candidate = Some(route.arrival.saturating_sub(round));
         }
-        let situation = DeclareSituation{
+        let situation = DeclareSituation {
             round,
             round_cap: self.params.round_cap,
             candidates: self.book.certain().len(),
@@ -460,12 +468,12 @@ where
                 position: status.position,
                 hull: status.hull,
                 ally: status.ally,
-                ships: blocked
+                ships: blocked,
             };
 
             //fight or run
             let mut diplomacy = Diplomacy::new(memory.ship, &memory.params);
-            let fight = diplomacy.decide(&memory.map, &memory.wind ,round, &sight, &memory.book);
+            let fight = diplomacy.decide(&memory.map, &memory.wind, round, &sight, &memory.book);
             if let Some(action) = fight.action {
                 return (action, fight.outbox);
             }
