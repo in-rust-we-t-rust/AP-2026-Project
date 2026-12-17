@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use views::{Event, Rejection, ShipStatus, ShipView};
 
 use crate::knowledge::clues::ClueBook;
+use crate::logic::pathfinding::pathfinding::{State, successors};
+use crate::logic::pathfinding::windtable::WindTable;
 use crate::messages::api::{MAX_CHARS_PER_LETTER, MAX_CLUES_PER_LETTER, MAX_LETTERS, Outbox};
 
 /// Temporary solution for alliance
@@ -57,7 +59,7 @@ pub struct Sight {
     pub position: Cell,
     pub hull: u32,
     pub ally: Option<ShipId>,
-    pub ships: Vec<(ShipId, Cell)>,
+    pub ships: BTreeMap<ShipId, Cell>,
 }
 
 impl Sight {
@@ -177,7 +179,14 @@ impl Diplomacy {
     }
 
     /// Entry point used each round
-    pub fn decide<M: Map>(&mut self, map: &M, round: Round, sight: &Sight, clues: &ClueBook) -> Decision {
+    pub fn decide<M: Map>(
+        &mut self,
+        map: &M,
+        wind: &WindTable,
+        round: Round,
+        sight: &Sight,
+        clues: &ClueBook,
+    ) -> Decision {
         // A new alliance is a peace: whatever the new ally did before is forgiven
         if let Some(new_ally) = sight.ally.filter(|&a| Some(a) != self.ally) {
             self.aggressors.remove(&new_ally);
@@ -189,7 +198,11 @@ impl Diplomacy {
         }
 
         let liars = clues.liars();
-        let action = self.choose_action(map, sight, round, liars);
+        let shot = self.best_target(map, sight, round, liars);
+        let action = match self.attackers_to_flee(sight, shot) {
+            Some(attackers) => Some(self.flee_move(map, wind, sight, round, &attackers)),
+            None => self.choose_action(round, liars, shot),
+        };
         if let Some(Action::ProposeAlliance { to }) = action {
             self.announce_proposal(to, round);
         }
@@ -260,15 +273,15 @@ impl Diplomacy {
         }
     }
 
-    fn choose_action<M: Map>(&self, map: &M, sight: &Sight, round: Round, liars: &BTreeSet<ShipId>) -> Option<Action> {
+    fn choose_action(&self, round: Round, liars: &BTreeSet<ShipId>, shot: Option<(ShipId, bool)>) -> Option<Action> {
         let ally_is_hostile = self
             .ally
             .is_some_and(|a| liars.contains(&a) || self.aggressors.contains(&a));
         if ally_is_hostile {
             return Some(Action::BreakAlliance);
         }
-        if let Some(shot) = self.choose_bombard(map, sight, round, liars) {
-            return Some(shot);
+        if let Some((target, _)) = shot {
+            return Some(Action::Bombard { target });
         }
         if self.ally.is_some() || !self.alliances {
             return None;
@@ -324,14 +337,57 @@ impl Diplomacy {
         self.drafts.truncate(MAX_LETTERS);
     }
 
-    /// Picks the best target in sight, or nobody
-    fn choose_bombard<M: Map>(&self, map: &M, sight: &Sight, round: Round, liars: &BTreeSet<ShipId>) -> Option<Action> {
+    /// Cells of the Ships that fired at us, while they are in bombard range. The Ship runs until
+    /// they are out of range, unless one shot finishes a Ship (we inherit its Clues). An
+    /// aggressive Ship stays and fights. The ally is left out: it is always in sight, so the
+    /// alliance is broken
+    fn attackers_to_flee(&self, sight: &Sight, shot: Option<(ShipId, bool)>) -> Option<Vec<Cell>> {
+        let finishing = shot.is_some_and(|(_, finish)| finish);
+        if finishing || self.posture == Posture::Aggressive {
+            return None;
+        }
+        let attackers: Vec<Cell> = sight
+            .ships
+            .iter()
+            .filter(|&(id, _)| self.aggressors.contains(id) && Some(*id) != sight.ally)
+            .map(|(_, &cell)| cell)
+            .filter(|&cell| sight.position.distance(cell) <= self.params.bombard_range)
+            .collect();
+        (!attackers.is_empty()).then_some(attackers)
+    }
+
+    /// The legal move that ends farthest from the attackers. `Hold` if the Ship cannot move
+    fn flee_move<M: Map>(&self, map: &M, wind: &WindTable, sight: &Sight, round: Round, attackers: &[Cell]) -> Action {
+        let blocked: BTreeSet<Cell> = sight.ships.values().copied().collect();
+        let start = State::new(sight.position, round, sight.hull);
+        let moves = successors(map, wind, &blocked, self.params.rock_damage(), start, round + 1);
+        // Farthest first, then more hull (no rock), then the first course, to stay deterministic
+        moves
+            .into_iter()
+            .enumerate()
+            .map(|(index, (_, state))| {
+                let cell = state.cell();
+                let distance = attackers.iter().map(|&a| cell.distance(a)).min();
+                ((distance, state.hull(), Reverse(index)), cell)
+            })
+            .max()
+            .map_or(Action::Hold, |(_, to)| Action::Move { to })
+    }
+
+    /// Picks the best target in sight, or nobody. `true` if one shot is enough to sink it
+    fn best_target<M: Map>(
+        &self,
+        map: &M,
+        sight: &Sight,
+        round: Round,
+        liars: &BTreeSet<ShipId>,
+    ) -> Option<(ShipId, bool)> {
         let range = self.params.bombard_range;
         sight
             .ships
             .iter()
-            .filter(|&&(id, _)| id != self.me && Some(id) != sight.ally && !self.sunk.contains(&id))
-            .filter_map(|&(id, cell)| {
+            .filter(|&(&id, _)| id != self.me && Some(id) != sight.ally && !self.sunk.contains(&id))
+            .filter_map(|(&id, &cell)| {
                 let distance = sight.position.distance(cell);
                 let reason = self.reason(id, liars)?;
                 let in_reach = distance <= range && visible(map, sight.position, cell, self.params.vision_range);
@@ -339,7 +395,7 @@ impl Diplomacy {
                 (in_reach && safe_shot).then(|| (self.can_finish(id, round), reason, Reverse(id)))
             })
             .max()
-            .map(|(_, _, Reverse(target))| Action::Bombard { target })
+            .map(|(finish, _, Reverse(target))| (target, finish))
     }
 
     fn reason(&self, ship: ShipId, liars: &BTreeSet<ShipId>) -> Option<Reason> {
@@ -374,7 +430,7 @@ impl Diplomacy {
     }
 
     fn remember_sight(&mut self, sight: &Sight, round: Round) {
-        for &(id, cell) in &sight.ships {
+        for (&id, &cell) in &sight.ships {
             self.last_seen.insert(id, (cell, round));
         }
     }
